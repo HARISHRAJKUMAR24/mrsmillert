@@ -12,6 +12,14 @@
          - Individual House delivery → lookup IH_<md5(trim(full_address))>
          - Pickup                    → null
      3. null
+
+   Menu code + stock (same as customer checkout):
+     - Each item gets the menu_code of the ACTIVE menu that
+       contains its variant (saved inside products_json).
+     - Limited stock in menu_products is reduced by the qty.
+     - If stock is not enough, the order is rejected.
+     - Only active menu products can be ordered. Anything
+       else is rejected.
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -228,6 +236,31 @@ try {
         }
     }
 
+    $hasOrderItems = false;
+    try {
+        $hasOrderItems = (bool)$pdo->query("SHOW TABLES LIKE 'order_items'")->fetchColumn();
+    } catch (PDOException $e) {
+    }
+
+    /* Stock, wallet and order are saved together, or not at all */
+    $pdo->beginTransaction();
+
+    /* Active menu rows that contain a variant (locked until commit) */
+    $menuStmt = $pdo->prepare(
+        "SELECT mp.id, mp.menu_code, mp.stock_unlimited, mp.stock_count
+         FROM menu_products mp
+         INNER JOIN menus m ON m.menu_code = mp.menu_code
+         WHERE mp.variant_id = ? AND m.status = 1
+           AND m.start_at <= ? AND m.end_at >= ?
+         ORDER BY m.start_at DESC, mp.id ASC
+         FOR UPDATE"
+    );
+    $stockStmt = $pdo->prepare(
+        "UPDATE menu_products SET stock_count = stock_count - ?
+         WHERE id = ? AND stock_unlimited = 0 AND stock_count >= ?"
+    );
+    $now = date('Y-m-d H:i:s');
+
     /* Build items */
     $items = [];
     $subtotal = 0;
@@ -250,7 +283,48 @@ try {
             $containerAmount    += $lineContainerAmount;
         }
 
+        /* ---------- Menu code + stock ---------- */
+        $variantId = (int)($p['variant_id'] ?? 0);
+        $menuStmt->execute([$variantId, $now, $now]);
+        $menuRows = $menuStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if (!$menuRows) {
+            $pdo->rollBack();
+            $label = trim(($p['name'] ?? 'Item') . ' ' . ($p['variant_name'] ?? ''));
+            jsonResponse(false, "$label is not in an active menu.");
+        }
+
+        /* Newest active menu that still has enough stock */
+        $picked = null;
+        $left   = 0;
+        foreach ($menuRows as $mr) {
+            if ((int)$mr['stock_unlimited'] === 1 || (int)$mr['stock_count'] >= $qty) {
+                $picked = $mr;
+                break;
+            }
+            $left = max($left, (int)$mr['stock_count']);
+        }
+
+        if ($picked === null) {
+            $pdo->rollBack();
+            $label = trim(($p['name'] ?? 'Item') . ' ' . ($p['variant_name'] ?? ''));
+            jsonResponse(false, $left > 0
+                ? "Only $left left in stock for $label."
+                : "$label is out of stock.");
+        }
+
+        $menuCode = $picked['menu_code'];
+
+        if ((int)$picked['stock_unlimited'] === 0) {
+            $stockStmt->execute([$qty, (int)$picked['id'], $qty]);
+            if ($stockStmt->rowCount() === 0) {
+                $pdo->rollBack();
+                jsonResponse(false, 'Stock changed just now. Please try again.');
+            }
+        }
+
         $items[] = [
+            'menu_code'            => $menuCode,
             'product_id'           => (int)($p['product_id'] ?? 0),
             'code'                 => $p['code'] ?? '',
             'name'                 => $p['name'] ?? '',
@@ -305,7 +379,6 @@ try {
     $upiString     = '';
 
     if ($paymentMethod === 'wallet') {
-        $pdo->beginTransaction();
         try {
             $wStmt = $pdo->prepare(
                 "SELECT id, full_name, wallet_balance FROM customers
@@ -333,11 +406,11 @@ try {
                         (customer_id, customer_name, customer_mobile, txn_code,
                          txn_type, amount, balance_before, balance_after,
                          source, note, created_by_id, created_by_name, created_at)
-                     VALUES (?, ?, ?, ?, 'debit', ?, ?, ?, 'admin', ?, ?, ?, NOW())"
+                     VALUES (?, ?, ?, ?, 'debit', ?, ?, ?, 'order', ?, ?, ?, NOW())"
                 )->execute([
                     $customerRowId, $customer['full_name'], $customer['mobile_number'], $txnCode,
                     $total, $walletBalance, $newBalance,
-                    'Manual order ' . $orderCode,
+                    'Order ' . $orderCode . ' — wallet payment (manual order)',
                     (int)$_SESSION['admin_id'], $_SESSION['admin_name'] ?? 'Admin',
                 ]);
             } catch (PDOException $e) {}
@@ -357,7 +430,10 @@ try {
         $upiId    = trim($settings['upi_id'] ?? '');
         $siteName = trim($settings['username'] ?? 'Mrs Mill@');
 
-        if ($upiId === '') jsonResponse(false, 'UPI ID is not configured.');
+        if ($upiId === '') {
+            $pdo->rollBack();
+            jsonResponse(false, 'UPI ID is not configured.');
+        }
 
         $upiParams = [
             'pa' => $upiId,
@@ -379,7 +455,7 @@ try {
              division_charge,
              tax_amount, tax_rate, tax_type,
              subtotal, total_amount, products_json,
-             status, delivery_status, payment_status, payment_upi_string, paid_at, created_at)
+             status, delivery_status, payment_status, payment_upi_string, payment_ref, paid_at, created_at)
          VALUES
             (?, ?, ?,
              ?, ?,
@@ -388,7 +464,7 @@ try {
              ?,
              ?, ?, ?,
              ?, ?, ?,
-             'pending', 'disabled', ?, ?, ?, NOW())"
+             'pending', 'disabled', ?, ?, ?, ?, NOW())"
     );
 
     $ins->execute([
@@ -409,23 +485,45 @@ try {
         json_encode($items, JSON_UNESCAPED_UNICODE),
         $paymentStatus,
         $upiString !== '' ? $upiString : null,
+        $paymentStatus === 'paid' ? 'WALLET-' . time() : null,
         $paidAt,
     ]);
 
     $orderId = (int)$pdo->lastInsertId();
+
+    /* order_items (only if the table exists, same as checkout) */
+    if ($hasOrderItems) {
+        $itemInsert = $pdo->prepare(
+            "INSERT INTO order_items
+                (order_id, product_id, product_code, product_name, product_image,
+                 variant_id, variant_name, variant_qty, price, qty, line_total)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        foreach ($items as $it) {
+            try {
+                $itemInsert->execute([
+                    $orderId, $it['product_id'], $it['code'], $it['name'], $it['image'],
+                    $it['variant_id'], $it['variant_name'], $it['variant_qty'],
+                    $it['price'], $it['qty'], $it['line_total'],
+                ]);
+            } catch (PDOException $e) {
+            }
+        }
+    }
 
     /* Containers */
     if ($totalContainers > 0) {
         try {
             $pdo->prepare(
                 "INSERT INTO order_containers
-                    (order_id, customer_id, total_containers, container_amount, created_at)
-                 VALUES (?, ?, ?, ?, NOW())"
+                    (order_id, customer_id, total_containers, received_containers,
+                     container_amount, status, created_at)
+                 VALUES (?, ?, ?, 0, ?, 'not_received', NOW())"
             )->execute([$orderId, $customerRowId, $totalContainers, $containerAmount]);
         } catch (PDOException $e) {}
     }
 
-    if ($pdo->inTransaction()) $pdo->commit();
+    $pdo->commit();
 
     jsonResponse(true, 'Order placed.', [
         'order_id'         => $orderId,
@@ -454,7 +552,7 @@ try {
                                   : ($deliveryBoyId !== null ? 'auto' : 'none'),
     ]);
 
-} catch (PDOException $e) {
-    if ($pdo->inTransaction()) $pdo->rollback();
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
     jsonResponse(false, 'Server error placing order: ' . $e->getMessage());
 }

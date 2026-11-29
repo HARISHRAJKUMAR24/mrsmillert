@@ -614,40 +614,6 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
         }
 
         /* PRODUCT PICKER */
-        .mo-tabs {
-            display: flex;
-            background: #fdfaf4;
-            border: 1.5px solid #ece5da;
-            border-radius: 11px;
-            padding: 4px;
-            gap: 4px;
-            margin-bottom: 14px;
-        }
-
-        .mo-tab {
-            flex: 1;
-            border: none;
-            background: transparent;
-            padding: 9px 14px;
-            font-family: "DM Sans", sans-serif;
-            font-size: 11.5px;
-            font-weight: 700;
-            color: #6f675f;
-            border-radius: 8px;
-            cursor: pointer;
-            transition: .18s ease;
-        }
-
-        .mo-tab:hover {
-            color: #b51f2c;
-        }
-
-        .mo-tab.active {
-            background: #fff;
-            color: #b51f2c;
-            box-shadow: 0 4px 12px rgba(48, 41, 35, .08);
-        }
-
         .mo-search {
             position: relative;
             margin-bottom: 14px;
@@ -1722,17 +1688,12 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
                     <div class="mo-card">
                         <h2 class="mo-card-title">
                             <i class="bi bi-box-seam"></i>
-                            Add Products
+                            Add Menu Products
                         </h2>
-
-                        <div class="mo-tabs">
-                            <button type="button" class="mo-tab active" data-tab="menu">Menu Products</button>
-                            <button type="button" class="mo-tab" data-tab="all">All Products</button>
-                        </div>
 
                         <div class="mo-search">
                             <i class="bi bi-search"></i>
-                            <input type="text" id="moProductSearch" placeholder="Search product..." autocomplete="off">
+                            <input type="text" id="moProductSearch" placeholder="Search menu product..." autocomplete="off">
                         </div>
 
                         <div class="mo-products" id="moProducts">
@@ -1907,7 +1868,7 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="<?= ADMIN_URL ?>js/main.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
-    <script src="<?= ADMIN_URL ?>js/manual-order-taken.js"></script>
+    <script src="<?= ADMIN_URL ?>js/manual-order-taken.js?v=<?= @filemtime(__DIR__ . '/js/manual-order-taken.js') ?>"></script>
 
 </body>
 

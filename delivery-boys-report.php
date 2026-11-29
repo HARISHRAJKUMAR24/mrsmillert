@@ -37,6 +37,46 @@ function dbDateRange(string $filter, string $from, string $to, string $col = 'o.
     return [$sql, $params];
 }
 
+/* Orders that contain items of the selected menu.
+   Orders saved without a menu_code are matched by the menu's date window. */
+function dbMenuFilter(?array $menu): array
+{
+    if ($menu === null) return ['', []];
+
+    $code = addcslashes($menu['menu_code'], '%_\\');
+    $sql = "(o.products_json LIKE ?
+             OR ((o.products_json NOT LIKE ? OR o.products_json LIKE ?)
+                 AND o.created_at BETWEEN ? AND ?))";
+
+    return [$sql, [
+        '%"menu_code":"' . $code . '"%',
+        '%"menu_code":"%',
+        '%"menu_code":""%',
+        $menu['start_at'],
+        $menu['end_at'],
+    ]];
+}
+
+/* =========================================================
+   MENUS
+   ========================================================= */
+$menus = [];
+try {
+    $menus = $pdo->query(
+        "SELECT menu_code, menu_name, start_at, end_at FROM menus ORDER BY id DESC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    $menus = [];
+}
+
+function findMenu(array $menus, string $code): ?array
+{
+    foreach ($menus as $m) {
+        if ($m['menu_code'] === $code) return $m;
+    }
+    return null;
+}
+
 /* =========================================================
    GLOBAL FILTERS (affect the summary numbers on each card)
    ========================================================= */
@@ -44,15 +84,21 @@ $gFilter = $_GET['filter'] ?? 'all';
 $gFrom   = $_GET['from']   ?? '';
 $gTo     = $_GET['to']     ?? '';
 
+$gMenu     = findMenu($menus, trim((string)($_GET['menu'] ?? '')));
+$gMenuCode = $gMenu['menu_code'] ?? '';
+
 [$dateSql, $dateParams] = dbDateRange($gFilter, $gFrom, $gTo, 'o.created_at');
+[$menuSql, $menuParams] = dbMenuFilter($gMenu);
 
 /* =========================================================
    DELIVERY BOYS + AGGREGATE COUNTS
    ========================================================= */
 $boys = [];
 try {
-    $where = "WHERE b.status = 1";
-    if ($dateSql !== '') $where .= " AND $dateSql";
+    /* Filters go in the JOIN so every active boy stays listed (with 0 if no orders) */
+    $join = '';
+    if ($dateSql !== '') $join .= " AND $dateSql";
+    if ($menuSql !== '') $join .= " AND $menuSql";
 
     $sql = "SELECT
                 b.id,
@@ -69,12 +115,13 @@ try {
             LEFT JOIN orders o
                 ON o.delivery_boy_id = b.id
                AND o.delivery_mode = 'delivery'
-            $where
+               $join
+            WHERE b.status = 1
             GROUP BY b.id
             ORDER BY b.full_name ASC";
 
     $stmt = $pdo->prepare($sql);
-    $stmt->execute($dateParams);
+    $stmt->execute(array_merge($dateParams, $menuParams));
     $boys = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $boys = [];
@@ -111,7 +158,8 @@ if (($_GET['action'] ?? '') === 'history') {
         exit;
     }
 
-    [$dateSql, $dateParams] = dbDateRange($filter, '', '', 'o.created_at');
+    [$dateSql, $dateParams] = dbDateRange($filter, (string)($_GET['from'] ?? ''), (string)($_GET['to'] ?? ''), 'o.created_at');
+    [$menuSql, $menuParams] = dbMenuFilter($gMenu);
 
     $where  = ["o.delivery_boy_id = ?", "o.delivery_mode = 'delivery'"];
     $params = [$boyId];
@@ -119,6 +167,11 @@ if (($_GET['action'] ?? '') === 'history') {
     if ($dateSql !== '') {
         $where[] = $dateSql;
         $params = array_merge($params, $dateParams);
+    }
+
+    if ($menuSql !== '') {
+        $where[] = $menuSql;
+        $params = array_merge($params, $menuParams);
     }
 
     if (in_array($status, ['pending', 'confirmed', 'processing', 'delivered', 'cancelled'], true)) {
@@ -328,6 +381,215 @@ if (($_GET['action'] ?? '') === 'history') {
             color: #302923;
             cursor: pointer;
             outline: none;
+        }
+
+        /* Menu dropdown */
+        .sd-wrap {
+            position: relative;
+            width: 290px;
+        }
+
+        .sd-toggle {
+            width: 100%;
+            height: 46px;
+            border: 1.5px solid #ece5da;
+            background: #fffdf9;
+            border-radius: 12px;
+            padding: 0 40px 0 42px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 13px;
+            font-weight: 700;
+            color: #292521;
+            text-align: left;
+            cursor: pointer;
+            outline: none;
+            transition: .2s ease;
+            display: flex;
+            align-items: center;
+            position: relative;
+        }
+
+        .sd-toggle:hover {
+            border-color: #d98a91;
+        }
+
+        .sd-wrap.open .sd-toggle {
+            border-color: #b51f2c;
+            background: #fff;
+            box-shadow: 0 0 0 4px rgba(181, 31, 44, .08);
+        }
+
+        .sd-toggle .label {
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-toggle>i {
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            pointer-events: none;
+        }
+
+        .sd-toggle>i.lead {
+            left: 14px;
+            font-size: 15px;
+        }
+
+        .sd-toggle>i.caret {
+            right: 14px;
+            font-size: 12px;
+            transition: transform .2s;
+        }
+
+        .sd-wrap.open .sd-toggle>i.caret {
+            transform: translateY(-50%) rotate(180deg);
+        }
+
+        .sd-menu {
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            right: 0;
+            background: #fff;
+            border: 1.5px solid #ece5da;
+            border-radius: 14px;
+            box-shadow: 0 20px 40px rgba(48, 41, 35, .14);
+            z-index: 30;
+            opacity: 0;
+            visibility: hidden;
+            transform: translateY(-6px);
+            transition: .18s ease;
+            overflow: hidden;
+        }
+
+        .sd-wrap.open .sd-menu {
+            opacity: 1;
+            visibility: visible;
+            transform: translateY(0);
+        }
+
+        .sd-search {
+            position: relative;
+            padding: 10px;
+            border-bottom: 1px solid #f0ebe4;
+            background: #fdfaf4;
+        }
+
+        .sd-search input {
+            width: 100%;
+            height: 38px;
+            border: 1.5px solid #ece5da;
+            background: #fff;
+            border-radius: 9px;
+            padding: 0 12px 0 34px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 12.5px;
+            color: #292521;
+            outline: none;
+        }
+
+        .sd-search input:focus {
+            border-color: #d98a91;
+        }
+
+        .sd-search>i {
+            position: absolute;
+            left: 22px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            font-size: 13px;
+            pointer-events: none;
+        }
+
+        .sd-list {
+            max-height: 280px;
+            overflow-y: auto;
+            padding: 6px;
+        }
+
+        .sd-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 9px;
+            font-size: 12.5px;
+            color: #4e4841;
+            text-decoration: none;
+            transition: .12s ease;
+        }
+
+        .sd-option:hover {
+            background: #fbe8e9;
+            color: #b51f2c;
+        }
+
+        .sd-option.selected {
+            background: #b51f2c;
+            color: #fff;
+        }
+
+        .sd-option>i {
+            color: #b0a79c;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .sd-option .name {
+            flex: 1;
+            min-width: 0;
+            font-weight: 700;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-option .meta {
+            font-size: 10.5px;
+            color: #948c82;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .sd-option.selected>i,
+        .sd-option.selected .meta {
+            color: rgba(255, 255, 255, .8);
+        }
+
+        .sd-empty {
+            display: none;
+            padding: 18px;
+            text-align: center;
+            font-size: 12px;
+            color: #948c82;
+        }
+
+        .sd-option {
+            width: 100%;
+            border: none;
+            background: transparent;
+            font-family: "DM Sans", sans-serif;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .dbr-modal-select {
+            height: 34px;
+            max-width: 220px;
+            border: 1.5px solid #ece5da;
+            background: #fff;
+            border-radius: 9px;
+            padding: 0 10px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #4e4841;
+            cursor: pointer;
         }
 
         /* ---------- Boy cards grid ---------- */
@@ -770,6 +1032,15 @@ if (($_GET['action'] ?? '') === 'history') {
             .dbr-grid {
                 grid-template-columns: 1fr;
             }
+
+            .sd-wrap {
+                width: 100%;
+            }
+
+            .dbr-modal-select {
+                max-width: none;
+                flex: 1;
+            }
         }
     </style>
 </head>
@@ -816,6 +1087,43 @@ if (($_GET['action'] ?? '') === 'history') {
 
             <!-- Global filter -->
             <form method="get" id="dbrGlobalForm" class="dbr-filters">
+                <div class="sd-wrap" id="dbrMenuWrap">
+                    <button type="button" class="sd-toggle" id="dbrMenuToggle">
+                        <i class="bi bi-list-ul lead"></i>
+                        <span class="label">
+                            <?= $gMenu !== null
+                                ? htmlspecialchars($gMenu['menu_name'] . ' (#' . $gMenuCode . ')')
+                                : 'All Menus' ?>
+                        </span>
+                        <i class="bi bi-chevron-down caret"></i>
+                    </button>
+
+                    <div class="sd-menu">
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="dbrMenuSearch" placeholder="Search menu..." autocomplete="off">
+                        </div>
+                        <div class="sd-list">
+                            <button type="button" class="sd-option <?= $gMenuCode === '' ? 'selected' : '' ?>" data-code="" data-search="all menus">
+                                <i class="bi bi-grid-3x3-gap-fill"></i>
+                                <span class="name">All Menus</span>
+                            </button>
+                            <?php foreach ($menus as $m): ?>
+                                <button type="button" class="sd-option <?= $gMenuCode === $m['menu_code'] ? 'selected' : '' ?>"
+                                    data-code="<?= htmlspecialchars($m['menu_code']) ?>"
+                                    data-search="<?= htmlspecialchars(strtolower($m['menu_name'] . ' ' . $m['menu_code'])) ?>">
+                                    <i class="bi bi-list-ul"></i>
+                                    <span class="name"><?= htmlspecialchars($m['menu_name']) ?></span>
+                                    <span class="meta">#<?= htmlspecialchars($m['menu_code']) ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                            <div class="sd-empty" id="dbrMenuEmpty">No matches.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <input type="hidden" name="menu" id="dbrGlobalMenu" value="<?= htmlspecialchars($gMenuCode) ?>">
+
                 <div class="dbr-tabs" id="dbrGlobalTabs">
                     <button type="button" class="dbr-tab <?= $gFilter === 'all'       ? 'active' : '' ?>" data-filter="all">All</button>
                     <button type="button" class="dbr-tab <?= $gFilter === 'today'     ? 'active' : '' ?>" data-filter="today">Today</button>
@@ -913,12 +1221,24 @@ if (($_GET['action'] ?? '') === 'history') {
 
             <div class="dbr-modal-tools">
                 <div class="dbr-tabs" id="dbrModalTabs">
-                    <button type="button" class="dbr-tab active" data-filter="all">All</button>
-                    <button type="button" class="dbr-tab" data-filter="today">Today</button>
-                    <button type="button" class="dbr-tab" data-filter="yesterday">Yesterday</button>
-                    <button type="button" class="dbr-tab" data-filter="week">Last 7 Days</button>
-                    <button type="button" class="dbr-tab" data-filter="month">This Month</button>
+                    <button type="button" class="dbr-tab <?= $gFilter === 'all' ? 'active' : '' ?>" data-filter="all">All</button>
+                    <button type="button" class="dbr-tab <?= $gFilter === 'today' ? 'active' : '' ?>" data-filter="today">Today</button>
+                    <button type="button" class="dbr-tab <?= $gFilter === 'yesterday' ? 'active' : '' ?>" data-filter="yesterday">Yesterday</button>
+                    <button type="button" class="dbr-tab <?= $gFilter === 'week' ? 'active' : '' ?>" data-filter="week">Last 7 Days</button>
+                    <button type="button" class="dbr-tab <?= $gFilter === 'month' ? 'active' : '' ?>" data-filter="month">This Month</button>
+                    <?php if ($gFilter === 'custom'): ?>
+                        <button type="button" class="dbr-tab active" data-filter="custom">Custom</button>
+                    <?php endif; ?>
                 </div>
+
+                <select class="dbr-modal-select" id="dbrModalMenu">
+                    <option value="">All Menus</option>
+                    <?php foreach ($menus as $m): ?>
+                        <option value="<?= htmlspecialchars($m['menu_code']) ?>" <?= $gMenuCode === $m['menu_code'] ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($m['menu_name']) ?> (#<?= htmlspecialchars($m['menu_code']) ?>)
+                        </option>
+                    <?php endforeach; ?>
+                </select>
 
                 <select class="dbr-tab" id="dbrModalStatus"
                     style="border:1.5px solid #ece5da;background:#fff;border-radius:9px;height:34px;padding:0 10px;font-size:11.5px;font-weight:700;color:#4e4841;cursor:pointer;">
@@ -944,6 +1264,12 @@ if (($_GET['action'] ?? '') === 'history') {
     <script>
         window.BASE_URL = "<?= BASE_URL ?>";
         window.ADMIN_URL = "<?= ADMIN_URL ?>";
+        window.DBR_GLOBAL = <?= json_encode([
+                                'menu'   => $gMenuCode,
+                                'filter' => in_array($gFilter, ['all', 'today', 'yesterday', 'week', 'month', 'custom'], true) ? $gFilter : 'all',
+                                'from'   => (string)$gFrom,
+                                'to'     => (string)$gTo,
+                            ], JSON_HEX_TAG | JSON_HEX_AMP) ?>;
     </script>
 
     <script>
@@ -975,6 +1301,47 @@ if (($_GET['action'] ?? '') === 'history') {
             });
 
             /* ---------------------------
+               MENU DROPDOWN (page-level)
+            ---------------------------- */
+            const menuWrap = document.getElementById('dbrMenuWrap');
+            const menuToggle = document.getElementById('dbrMenuToggle');
+            const menuSearch = document.getElementById('dbrMenuSearch');
+            const menuEmpty = document.getElementById('dbrMenuEmpty');
+            const menuHidden = document.getElementById('dbrGlobalMenu');
+            const menuOptions = menuWrap.querySelectorAll('.sd-option');
+
+            function filterMenus(q) {
+                let shown = 0;
+                menuOptions.forEach(o => {
+                    const match = !q || (o.dataset.search || '').includes(q);
+                    o.style.display = match ? '' : 'none';
+                    if (match) shown++;
+                });
+                menuEmpty.style.display = shown ? 'none' : 'block';
+            }
+
+            menuToggle.addEventListener('click', () => {
+                if (menuWrap.classList.toggle('open')) {
+                    menuSearch.value = '';
+                    filterMenus('');
+                    setTimeout(() => menuSearch.focus(), 60);
+                }
+            });
+            menuSearch.addEventListener('input', () => filterMenus(menuSearch.value.trim().toLowerCase()));
+            menuSearch.addEventListener('keydown', e => {
+                if (e.key === 'Enter') e.preventDefault();
+            });
+            menuOptions.forEach(o => {
+                o.addEventListener('click', () => {
+                    menuHidden.value = o.dataset.code;
+                    globalForm.submit();
+                });
+            });
+            document.addEventListener('click', e => {
+                if (!menuWrap.contains(e.target)) menuWrap.classList.remove('open');
+            });
+
+            /* ---------------------------
                POPUP (per-boy history)
             ---------------------------- */
             const overlay = document.getElementById('dbrOverlay');
@@ -986,6 +1353,7 @@ if (($_GET['action'] ?? '') === 'history') {
             const modalTabs = document.querySelectorAll('#dbrModalTabs .dbr-tab');
             const modalStatus = document.getElementById('dbrModalStatus');
             const modalSearch = document.getElementById('dbrModalSearch');
+            const modalMenu = document.getElementById('dbrModalMenu');
 
             let currentBoyId = 0;
             let currentFilter = 'all';
@@ -1012,6 +1380,12 @@ if (($_GET['action'] ?? '') === 'history') {
                 return 'status-' + (s || 'pending');
             }
 
+            function esc(s) {
+                return String(s == null ? '' : s)
+                    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
             function renderOrders(rows) {
                 if (!rows || !rows.length) {
                     modalBody.innerHTML = `
@@ -1028,13 +1402,13 @@ if (($_GET['action'] ?? '') === 'history') {
                     html += `
                         <div class="dbr-order"
                              onclick="window.location.href='${window.ADMIN_URL}order-view.php?id=${r.id}'">
-                            <div class="dbr-order-avatar">${initial}</div>
+                            <div class="dbr-order-avatar">${esc(initial)}</div>
                             <div>
-                                <p class="dbr-order-code">#${r.order_code}</p>
-                                <p class="dbr-order-cust">${r.customer_name || '—'}</p>
+                                <p class="dbr-order-code">#${esc(r.order_code)}</p>
+                                <p class="dbr-order-cust">${esc(r.customer_name || '—')}</p>
                                 <p class="dbr-order-meta">
-                                    <span><i class="bi bi-telephone-fill"></i>${r.customer_mobile || '—'}</span>
-                                    <span><i class="bi bi-geo-alt-fill"></i>${r.addr_label || ''}</span>
+                                    <span><i class="bi bi-telephone-fill"></i>${esc(r.customer_mobile || '—')}</span>
+                                    <span><i class="bi bi-geo-alt-fill"></i>${esc(r.addr_label || '')}</span>
                                 </p>
                             </div>
                             <div class="dbr-order-side">
@@ -1056,6 +1430,11 @@ if (($_GET['action'] ?? '') === 'history') {
                 params.set('boy_id', currentBoyId);
                 params.set('filter', currentFilter);
                 params.set('status', modalStatus.value);
+                params.set('menu', modalMenu.value);
+                if (currentFilter === 'custom') {
+                    params.set('from', window.DBR_GLOBAL.from);
+                    params.set('to', window.DBR_GLOBAL.to);
+                }
                 params.set('q', modalSearch.value.trim());
 
                 fetch('delivery-boys-report.php?' + params.toString(), {
@@ -1077,7 +1456,7 @@ if (($_GET['action'] ?? '') === 'history') {
             document.querySelectorAll('.dbr-card').forEach(card => {
                 card.addEventListener('click', () => {
                     currentBoyId = Number(card.dataset.boyId);
-                    currentFilter = 'all';
+                    currentFilter = window.DBR_GLOBAL.filter;
 
                     // Read name/code from the card
                     const nameEl = card.querySelector('.dbr-name');
@@ -1086,8 +1465,9 @@ if (($_GET['action'] ?? '') === 'history') {
                     modalSub.textContent = codeEl ? codeEl.textContent.trim() : '';
                     modalAvat.textContent = (nameEl ? nameEl.textContent : '?').trim().charAt(0).toUpperCase();
 
-                    // Reset tools
-                    modalTabs.forEach((t, i) => t.classList.toggle('active', i === 0));
+                    // Reset tools to match the page filters
+                    modalTabs.forEach(t => t.classList.toggle('active', t.dataset.filter === currentFilter));
+                    modalMenu.value = window.DBR_GLOBAL.menu;
                     modalStatus.value = 'all';
                     modalSearch.value = '';
 
@@ -1104,6 +1484,7 @@ if (($_GET['action'] ?? '') === 'history') {
                 });
             });
             modalStatus.addEventListener('change', loadOrders);
+            modalMenu.addEventListener('change', loadOrders);
 
             let t = null;
             modalSearch.addEventListener('input', () => {

@@ -65,7 +65,6 @@
     const divHint = document.getElementById("moDivisionHint");
 
     /* Products */
-    const tabButtons = document.querySelectorAll(".mo-tab");
     const productSearch = document.getElementById("moProductSearch");
     const productGrid = document.getElementById("moProducts");
 
@@ -113,7 +112,6 @@
     let apartmentsCache = [];
     let divisionsCache = [];
     let productsCache = [];
-    let currentTab = "menu";
     let currentProduct = null;
     let selectedVariant = null;
     let cart = [];
@@ -894,10 +892,10 @@
     /* =====================================================
        PRODUCTS
     ===================================================== */
-    function loadProducts(tab) {
+    function loadProducts() {
         productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-hourglass-split"></i>Loading products...</div>`;
 
-        fetch(BASE_URL + "ajax/manual-get-products.php?tab=" + encodeURIComponent(tab), {
+        fetch(BASE_URL + "ajax/manual-get-products.php?tab=menu", {
             credentials: "same-origin"
         })
             .then(r => r.json().catch(() => null))
@@ -916,7 +914,7 @@
 
     function renderProducts(list) {
         if (!list.length) {
-            productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-box"></i>No products found.</div>`;
+            productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-box"></i>No menu products found.</div>`;
             return;
         }
 
@@ -937,16 +935,6 @@
             `;
         }).join("");
     }
-
-    tabButtons.forEach(t => {
-        t.addEventListener("click", function () {
-            tabButtons.forEach(x => x.classList.remove("active"));
-            this.classList.add("active");
-            currentTab = this.dataset.tab;
-            productSearch.value = "";
-            loadProducts(currentTab);
-        });
-    });
 
     productSearch?.addEventListener("input", function () {
         const q = this.value.trim().toLowerCase();
@@ -1580,7 +1568,7 @@
     ===================================================== */
     setMode("delivery");
     setPayMode("qr");
-    loadProducts("menu");
+    loadProducts();
     renderCart();
 
 })();

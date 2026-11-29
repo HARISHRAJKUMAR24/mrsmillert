@@ -60,6 +60,8 @@
     let currentPage = 1;
     let activeFilter = "all";
     let activeDate = "all";
+    let activeMenu = String(window.ORDERS_MENU || "");
+    let loadSeq = 0;
     let searchTerm = "";
     let assigningOrderId = 0;
 
@@ -510,6 +512,8 @@
         params.set("filter", activeFilter);
         params.set("date", activeDate);
         params.set("q", "");
+        if (activeMenu) params.set("menu", activeMenu);
+        const seq = ++loadSeq;
         if (activeDate === "custom") {
             if (dateFrom && dateFrom.value) params.set("from", dateFrom.value);
             if (dateTo && dateTo.value) params.set("to", dateTo.value);
@@ -520,6 +524,7 @@
         fetch(url, { credentials: "same-origin" })
             .then(r => r.json().catch(() => null))
             .then(res => {
+                if (seq !== loadSeq) return; /* a newer filter was chosen */
                 if (!res || !res.success || !Array.isArray(res.data)) {
                     tbody.innerHTML = `
                         <tr>
@@ -540,6 +545,7 @@
                 applyFilterAndRender();
             })
             .catch(() => {
+                if (seq !== loadSeq) return;
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="9" style="text-align:center;padding:40px;color:#b51f2c;">
@@ -717,6 +723,88 @@
     if (dateTo) {
         dateTo.addEventListener("change", function () {
             if (activeDate === "custom" && dateFrom && dateFrom.value) { currentPage = 1; loadOrders(); }
+        });
+    }
+
+    /* =========================================================
+       MENU DROPDOWN
+       ========================================================= */
+    const menuWrap = document.getElementById("orMenuWrap");
+    const menuToggle = document.getElementById("orMenuToggle");
+    const menuLabel = document.getElementById("orMenuLabel");
+    const menuSearch = document.getElementById("orMenuSearch");
+    const menuEmpty = document.getElementById("orMenuEmpty");
+    const menuOptions = menuWrap ? menuWrap.querySelectorAll(".sd-option") : [];
+
+    function filterMenus(q) {
+        let shown = 0;
+        menuOptions.forEach(o => {
+            const match = !q || (o.dataset.search || "").indexOf(q) !== -1;
+            o.style.display = match ? "" : "none";
+            if (match) shown++;
+        });
+        if (menuEmpty) menuEmpty.style.display = shown ? "none" : "block";
+    }
+
+    function loadStats() {
+        const params = new URLSearchParams({ action: "stats", menu: activeMenu });
+        const requested = activeMenu;
+
+        fetch(window.location.pathname + "?" + params.toString(), { credentials: "same-origin" })
+            .then(r => r.json().catch(() => null))
+            .then(res => {
+                if (requested !== activeMenu) return;
+                if (!res || !res.success) { showToast("Unable to update totals.", true); return; }
+                const set = (id, value) => {
+                    const el = document.getElementById(id);
+                    if (el) el.textContent = value;
+                };
+                set("orStatTotal", res.data.total);
+                set("orStatTotalSub", activeMenu ? "This menu" : "All time");
+                set("orStatPaid", res.data.paid);
+                set("orStatRevenue", res.data.revenue);
+                set("orStatUnpaid", res.data.unpaid);
+                set("orStatToday", res.data.today);
+            })
+            .catch(() => showToast("Unable to update totals.", true));
+    }
+
+    if (menuWrap && menuToggle && menuSearch) {
+        menuToggle.addEventListener("click", function () {
+            if (menuWrap.classList.toggle("open")) {
+                menuSearch.value = "";
+                filterMenus("");
+                setTimeout(() => menuSearch.focus(), 60);
+            }
+        });
+
+        menuSearch.addEventListener("input", function () {
+            filterMenus(this.value.trim().toLowerCase());
+        });
+
+        menuOptions.forEach(opt => {
+            opt.addEventListener("click", function () {
+                activeMenu = this.dataset.code || "";
+                menuOptions.forEach(o => o.classList.toggle("selected", o === this));
+                if (menuLabel) menuLabel.textContent = this.dataset.label;
+                menuWrap.classList.remove("open");
+
+                /* Keep the choice after refresh / back */
+                const url = new URL(window.location.href);
+                if (activeMenu) url.searchParams.set("menu", activeMenu);
+                else url.searchParams.delete("menu");
+                window.history.replaceState(null, "", url);
+
+                selectedIds.clear();
+                updateBulkBar();
+                currentPage = 1;
+                loadStats();
+                loadOrders();
+            });
+        });
+
+        document.addEventListener("click", function (e) {
+            if (!menuWrap.contains(e.target)) menuWrap.classList.remove("open");
         });
     }
 

@@ -20,6 +20,7 @@ $date   = trim($_GET['date']   ?? '');
 $from   = trim($_GET['from']   ?? '');
 $to     = trim($_GET['to']     ?? '');
 $q      = trim($_GET['q']      ?? '');
+$menu   = trim($_GET['menu']   ?? '');
 
 $where  = [];
 $params = [];
@@ -58,6 +59,33 @@ if ($q !== '') {
     $params[] = $like;
     $params[] = $like;
     $params[] = $like;
+}
+
+/* ---------- Menu filter ----------
+   Matches orders containing items of the menu. Orders saved without a
+   menu_code are matched by the menu's date window. */
+if ($menu !== '') {
+    try {
+        $fStmt = $pdo->prepare("SELECT menu_code, start_at, end_at FROM menus WHERE menu_code = ? LIMIT 1");
+        $fStmt->execute([$menu]);
+        $fMenu = $fStmt->fetch(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        jsonResponse(false, 'Failed to load menu.');
+    }
+    if (!$fMenu) jsonResponse(false, 'Menu not found.');
+
+    $menuLike = addcslashes($fMenu['menu_code'], '%_\\');
+    $where[] = "(o.products_json LIKE ?
+                 OR ((o.products_json NOT LIKE ? OR o.products_json LIKE ?)
+                     AND o.created_at BETWEEN ? AND ?))";
+    array_push(
+        $params,
+        '%"menu_code":"' . $menuLike . '"%',
+        '%"menu_code":"%',
+        '%"menu_code":""%',
+        $fMenu['start_at'],
+        $fMenu['end_at']
+    );
 }
 
 $whereSql = $where ? ('WHERE ' . implode(' AND ', $where)) : '';

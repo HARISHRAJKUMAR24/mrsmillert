@@ -13,8 +13,31 @@ $settings = getSettings($pdo);
 /* =========================================================
    DATE RANGE
    ========================================================= */
-$range = $_GET['range'] ?? 'today';
-if (!in_array($range, ['today','yesterday','week','month','all','custom'], true)) {
+/* =========================================================
+   MENU FILTER
+   ========================================================= */
+$menus = [];
+try {
+    $menus = $pdo->query(
+        "SELECT menu_code, menu_name, start_at, end_at FROM menus ORDER BY id DESC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    $menus = [];
+}
+
+$menuCode     = trim((string)($_GET['menu'] ?? ''));
+$selectedMenu = null;
+foreach ($menus as $m) {
+    if ($m['menu_code'] === $menuCode) {
+        $selectedMenu = $m;
+        break;
+    }
+}
+if ($selectedMenu === null) $menuCode = '';
+
+/* With a menu selected the default is All Time, otherwise Today */
+$range = $_GET['range'] ?? ($menuCode !== '' ? 'all' : 'today');
+if (!in_array($range, ['today', 'yesterday', 'week', 'month', 'all', 'custom'], true)) {
     $range = 'today';
 }
 
@@ -69,20 +92,13 @@ if ($dateTo !== null) {
 }
 
 /* =========================================================
-   SORT
-   ========================================================= */
-$sort = $_GET['sort'] ?? 'qty';
-if (!in_array($sort, ['qty', 'orders', 'revenue', 'name'], true)) {
-    $sort = 'qty';
-}
-
-/* =========================================================
    LOAD & AGGREGATE
    ========================================================= */
-$productStats = [];
+$productStats  = [];
+$matchedOrders = [];
 
 try {
-    $sql = "SELECT o.id AS order_id, o.products_json
+    $sql = "SELECT o.id AS order_id, o.order_code, o.created_at, o.products_json
             FROM orders o
             WHERE o.status <> 'cancelled'
             $dateWhere";
@@ -99,6 +115,18 @@ try {
             $code  = $p['code'] ?? '';
             $name  = $p['name'] ?? '';
             if ($name === '') continue;
+
+            /* Keep only items of the selected menu.
+               Items saved without a menu_code are matched by the menu's date window. */
+            if ($selectedMenu !== null) {
+                $itemMenu = trim((string)($p['menu_code'] ?? ''));
+                if ($itemMenu !== '') {
+                    if ($itemMenu !== $menuCode) continue;
+                } elseif ($r['created_at'] < $selectedMenu['start_at'] || $r['created_at'] > $selectedMenu['end_at']) {
+                    continue;
+                }
+            }
+            $matchedOrders[$r['order_id']] = true;
 
             $key = ($pid > 0) ? ('p' . $pid) : ('c' . $code);
 
@@ -121,7 +149,7 @@ try {
 
             $productStats[$key]['qty']     += $qty;
             $productStats[$key]['revenue'] += $line;
-            $productStats[$key]['order_ids'][$r['order_id']] = true;
+            $productStats[$key]['order_ids'][$r['order_id']] = $r['order_code'];
 
             $vname = $p['variant_name'] ?? '';
             if ($vname !== '') {
@@ -144,20 +172,15 @@ try {
 /* Finalize order count */
 $products = [];
 foreach ($productStats as $k => $p) {
-    $p['orders'] = count($p['order_ids']);
+    $p['orders']      = count($p['order_ids']);
+    $p['order_codes'] = implode(' ', $p['order_ids']);
     unset($p['order_ids']);
     $products[$k] = $p;
 }
 
-/* Sort */
-usort($products, function ($a, $b) use ($sort) {
-    switch ($sort) {
-        case 'orders':  return $b['orders']  <=> $a['orders'];
-        case 'revenue': return $b['revenue'] <=> $a['revenue'];
-        case 'name':    return strcasecmp($a['name'], $b['name']);
-        case 'qty':
-        default:        return $b['qty'] <=> $a['qty'];
-    }
+/* Highest quantity first */
+usort($products, function ($a, $b) {
+    return $b['qty'] <=> $a['qty'];
 });
 
 /* KPI */
@@ -173,15 +196,11 @@ foreach ($products as $p) {
     $kpi['revenue'] += $p['revenue'];
 }
 
-try {
-    $sql = "SELECT COUNT(*) FROM orders o WHERE o.status <> 'cancelled' $dateWhere";
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($dateParams);
-    $kpi['orders'] = (int)$stmt->fetchColumn();
-} catch (PDOException $e) {}
+$kpi['orders'] = count($matchedOrders);
 
 /* HELPERS */
-function rupees($n) {
+function rupees($n)
+{
     return '₹' . number_format((int)round($n));
 }
 
@@ -194,6 +213,12 @@ $rangeLabels = [
     'all'       => 'All Time',
 ];
 $activeLabel = $rangeLabels[$range] ?? 'Today';
+if ($selectedMenu !== null) {
+    $activeLabel = $selectedMenu['menu_name'] . ' · ' . $activeLabel;
+}
+
+/* Keeps the selected menu in the date tab links */
+$menuQs = $menuCode !== '' ? '&menu=' . urlencode($menuCode) : '';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -202,7 +227,9 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
     <?php include './includes/head.php'; ?>
 
     <style>
-        .so-page { padding: 24px 26px 60px; }
+        .so-page {
+            padding: 24px 26px 60px;
+        }
 
         .so-header {
             display: flex;
@@ -212,6 +239,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             margin-bottom: 20px;
             flex-wrap: wrap;
         }
+
         .so-header h1 {
             font-family: "Playfair Display", serif;
             font-size: 26px;
@@ -219,7 +247,12 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #302923;
             margin: 0 0 4px;
         }
-        .so-header p { margin: 0; color: #817a71; font-size: 12.5px; }
+
+        .so-header p {
+            margin: 0;
+            color: #817a71;
+            font-size: 12.5px;
+        }
 
         .so-range-badge {
             display: inline-flex;
@@ -272,7 +305,11 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             white-space: nowrap;
             transition: .15s ease;
         }
-        .so-tab:hover { color: #b51f2c; }
+
+        .so-tab:hover {
+            color: #b51f2c;
+        }
+
         .so-tab.active {
             background: #fff;
             color: #b51f2c;
@@ -287,7 +324,10 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #817a71;
             font-weight: 600;
         }
-        .so-custom.show { display: inline-flex; }
+
+        .so-custom.show {
+            display: inline-flex;
+        }
 
         .so-custom input[type="date"] {
             height: 36px;
@@ -301,6 +341,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #302923;
             outline: none;
         }
+
         .so-custom input[type="date"]:focus {
             border-color: #b51f2c;
             box-shadow: 0 0 0 3px rgba(181, 31, 44, .08);
@@ -318,7 +359,10 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             font-weight: 800;
             cursor: pointer;
         }
-        .so-apply:hover { background: #8e1722; }
+
+        .so-apply:hover {
+            background: #8e1722;
+        }
 
         /* KPI */
         .so-kpis {
@@ -327,6 +371,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             gap: 14px;
             margin-bottom: 20px;
         }
+
         .so-kpi {
             background: #fff;
             border: 1.5px solid #ece5da;
@@ -336,6 +381,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             align-items: center;
             gap: 14px;
         }
+
         .so-kpi-icon {
             width: 44px;
             height: 44px;
@@ -346,10 +392,27 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             font-size: 20px;
             flex-shrink: 0;
         }
-        .so-kpi-icon.red    { background: #fdeaea; color: #b51f2c; }
-        .so-kpi-icon.green  { background: #e8f6ea; color: #1b5e20; }
-        .so-kpi-icon.blue   { background: #e5eefb; color: #1565c0; }
-        .so-kpi-icon.gold   { background: #fdf1e2; color: #b8893c; }
+
+        .so-kpi-icon.red {
+            background: #fdeaea;
+            color: #b51f2c;
+        }
+
+        .so-kpi-icon.green {
+            background: #e8f6ea;
+            color: #1b5e20;
+        }
+
+        .so-kpi-icon.blue {
+            background: #e5eefb;
+            color: #1565c0;
+        }
+
+        .so-kpi-icon.gold {
+            background: #fdf1e2;
+            color: #b8893c;
+        }
+
         .so-kpi-label {
             font-size: 10.5px;
             font-weight: 800;
@@ -358,6 +421,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             letter-spacing: .08em;
             margin-bottom: 3px;
         }
+
         .so-kpi-value {
             font-family: "DM Sans", sans-serif;
             font-size: 22px;
@@ -365,10 +429,22 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #302923;
             line-height: 1.1;
         }
-        .so-kpi-value.red   { color: #b51f2c; }
-        .so-kpi-value.green { color: #1b5e20; }
-        .so-kpi-value.blue  { color: #1565c0; }
-        .so-kpi-value.gold  { color: #b8893c; }
+
+        .so-kpi-value.red {
+            color: #b51f2c;
+        }
+
+        .so-kpi-value.green {
+            color: #1b5e20;
+        }
+
+        .so-kpi-value.blue {
+            color: #1565c0;
+        }
+
+        .so-kpi-value.gold {
+            color: #b8893c;
+        }
 
         /* CARD */
         .so-card {
@@ -393,6 +469,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             font-weight: 700;
             color: #302923;
         }
+
         .so-card-title span {
             display: block;
             margin-top: 4px;
@@ -404,6 +481,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             position: relative;
             width: 260px;
         }
+
         .so-search input {
             width: 100%;
             height: 40px;
@@ -416,12 +494,14 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #292521;
             outline: none;
         }
+
         .so-search input:focus {
             border-color: #b51f2c;
             background: #fff;
-            box-shadow: 0 0 0 3px rgba(181,31,44,.08);
+            box-shadow: 0 0 0 3px rgba(181, 31, 44, .08);
         }
-        .so-search > i {
+
+        .so-search>i {
             position: absolute;
             left: 13px;
             top: 50%;
@@ -518,6 +598,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #b0a79c;
             font-size: 22px;
         }
+
         .so-bill-thumb img {
             width: 100%;
             height: 100%;
@@ -553,6 +634,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             gap: 5px;
             margin-top: 7px;
         }
+
         .so-var-chip {
             font-size: 10px;
             font-weight: 800;
@@ -578,6 +660,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             text-align: center;
             min-width: 78px;
         }
+
         .so-bill-stat-label {
             font-size: 9.5px;
             font-weight: 800;
@@ -586,6 +669,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             letter-spacing: .08em;
             margin-bottom: 5px;
         }
+
         .so-bill-stat-value {
             font-family: "DM Sans", sans-serif;
             font-size: 20px;
@@ -593,8 +677,14 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #302923;
             line-height: 1;
         }
-        .so-bill-stat-value.red { color: #b51f2c; }
-        .so-bill-stat-value.blue { color: #1565c0; }
+
+        .so-bill-stat-value.red {
+            color: #b51f2c;
+        }
+
+        .so-bill-stat-value.blue {
+            color: #1565c0;
+        }
 
         .so-bill-revenue {
             font-family: "Playfair Display", serif;
@@ -605,6 +695,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             text-align: right;
             min-width: 110px;
         }
+
         .so-bill-revenue-label {
             font-size: 9.5px;
             font-weight: 800;
@@ -615,37 +706,190 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             margin-bottom: 5px;
         }
 
-        /* Sort buttons */
-        .so-sorts {
-            display: inline-flex;
-            gap: 6px;
-            flex-wrap: wrap;
+        /* Menu dropdown */
+        .sd-wrap {
+            position: relative;
+            width: 290px;
         }
-        .so-sort-btn {
-            display: inline-flex;
+
+        .sd-toggle {
+            width: 100%;
+            height: 46px;
+            border: 1.5px solid #ece5da;
+            background: #fffdf9;
+            border-radius: 12px;
+            padding: 0 40px 0 42px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 13px;
+            font-weight: 700;
+            color: #292521;
+            text-align: left;
+            cursor: pointer;
+            outline: none;
+            transition: .2s ease;
+            display: flex;
             align-items: center;
-            gap: 5px;
-            height: 34px;
-            padding: 0 12px;
-            border-radius: 9px;
+            position: relative;
+        }
+
+        .sd-toggle:hover {
+            border-color: #d98a91;
+        }
+
+        .sd-wrap.open .sd-toggle {
+            border-color: #b51f2c;
+            background: #fff;
+            box-shadow: 0 0 0 4px rgba(181, 31, 44, .08);
+        }
+
+        .sd-toggle .label {
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-toggle>i {
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            pointer-events: none;
+        }
+
+        .sd-toggle>i.lead {
+            left: 14px;
+            font-size: 15px;
+        }
+
+        .sd-toggle>i.caret {
+            right: 14px;
+            font-size: 12px;
+            transition: transform .2s;
+        }
+
+        .sd-wrap.open .sd-toggle>i.caret {
+            transform: translateY(-50%) rotate(180deg);
+        }
+
+        .sd-menu {
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            right: 0;
+            background: #fff;
+            border: 1.5px solid #ece5da;
+            border-radius: 14px;
+            box-shadow: 0 20px 40px rgba(48, 41, 35, .14);
+            z-index: 30;
+            opacity: 0;
+            visibility: hidden;
+            transform: translateY(-6px);
+            transition: .18s ease;
+            overflow: hidden;
+        }
+
+        .sd-wrap.open .sd-menu {
+            opacity: 1;
+            visibility: visible;
+            transform: translateY(0);
+        }
+
+        .sd-search {
+            position: relative;
+            padding: 10px;
+            border-bottom: 1px solid #f0ebe4;
+            background: #fdfaf4;
+        }
+
+        .sd-search input {
+            width: 100%;
+            height: 38px;
             border: 1.5px solid #ece5da;
             background: #fff;
-            color: #6f675f;
+            border-radius: 9px;
+            padding: 0 12px 0 34px;
             font-family: "DM Sans", sans-serif;
-            font-size: 11px;
-            font-weight: 700;
-            text-decoration: none;
-            cursor: pointer;
-            transition: .15s ease;
+            font-size: 12.5px;
+            color: #292521;
+            outline: none;
         }
-        .so-sort-btn:hover {
+
+        .sd-search input:focus {
             border-color: #d98a91;
+        }
+
+        .sd-search>i {
+            position: absolute;
+            left: 22px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            font-size: 13px;
+            pointer-events: none;
+        }
+
+        .sd-list {
+            max-height: 280px;
+            overflow-y: auto;
+            padding: 6px;
+        }
+
+        .sd-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 9px;
+            font-size: 12.5px;
+            color: #4e4841;
+            text-decoration: none;
+            transition: .12s ease;
+        }
+
+        .sd-option:hover {
+            background: #fbe8e9;
             color: #b51f2c;
         }
-        .so-sort-btn.active {
+
+        .sd-option.selected {
             background: #b51f2c;
-            border-color: #b51f2c;
             color: #fff;
+        }
+
+        .sd-option>i {
+            color: #b0a79c;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .sd-option .name {
+            flex: 1;
+            min-width: 0;
+            font-weight: 700;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-option .meta {
+            font-size: 10.5px;
+            color: #948c82;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .sd-option.selected>i,
+        .sd-option.selected .meta {
+            color: rgba(255, 255, 255, .8);
+        }
+
+        .sd-empty {
+            display: none;
+            padding: 18px;
+            text-align: center;
+            font-size: 12px;
+            color: #948c82;
         }
 
         /* Empty */
@@ -654,12 +898,14 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             padding: 70px 20px;
             color: #948c82;
         }
+
         .so-empty i {
             font-size: 42px;
             color: #ece5da;
             display: block;
             margin-bottom: 12px;
         }
+
         .so-empty h3 {
             font-family: "Playfair Display", serif;
             font-size: 18px;
@@ -667,7 +913,11 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #6f675f;
             margin: 0 0 8px;
         }
-        .so-empty p { font-size: 12px; margin: 0; }
+
+        .so-empty p {
+            font-size: 12px;
+            margin: 0;
+        }
 
         /* Bottom total receipt */
         .so-grand {
@@ -682,6 +932,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             gap: 16px;
             flex-wrap: wrap;
         }
+
         .so-grand-lbl {
             font-family: "Playfair Display", serif;
             font-size: 15px;
@@ -689,6 +940,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
             color: #6f5a3f;
             letter-spacing: .02em;
         }
+
         .so-grand-val {
             font-family: "Playfair Display", serif;
             font-size: 30px;
@@ -703,6 +955,7 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
                 grid-template-columns: auto 1fr;
                 row-gap: 14px;
             }
+
             .so-bill-right {
                 grid-column: 1 / -1;
                 border-left: 0;
@@ -715,16 +968,50 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
         }
 
         @media (max-width: 768px) {
-            .so-page { padding: 18px 14px 40px; }
-            .so-card { padding: 16px; border-radius: 16px; }
-            .so-filters { flex-direction: column; align-items: stretch; }
-            .so-tabs { justify-content: center; }
-            .so-search { width: 100%; }
-            .so-card-head { flex-direction: column; align-items: stretch; }
-            .so-bill { padding: 14px 16px; }
-            .so-bill-stat { min-width: 60px; }
-            .so-bill-stat-value { font-size: 17px; }
-            .so-bill-revenue { font-size: 18px; min-width: 90px; }
+            .so-page {
+                padding: 18px 14px 40px;
+            }
+
+            .so-card {
+                padding: 16px;
+                border-radius: 16px;
+            }
+
+            .so-filters {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .so-tabs {
+                justify-content: center;
+            }
+
+            .so-search,
+            .sd-wrap {
+                width: 100%;
+            }
+
+            .so-card-head {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .so-bill {
+                padding: 14px 16px;
+            }
+
+            .so-bill-stat {
+                min-width: 60px;
+            }
+
+            .so-bill-stat-value {
+                font-size: 17px;
+            }
+
+            .so-bill-revenue {
+                font-size: 18px;
+                min-width: 90px;
+            }
         }
     </style>
 </head>
@@ -755,17 +1042,55 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
 
             <!-- FILTERS -->
             <form class="so-filters" method="GET" id="soFilterForm">
+                <div class="sd-wrap" id="soMenuWrap">
+                    <button type="button" class="sd-toggle" id="soMenuToggle">
+                        <i class="bi bi-list-ul lead"></i>
+                        <span class="label">
+                            <?= $selectedMenu !== null
+                                ? htmlspecialchars($selectedMenu['menu_name'] . ' (#' . $menuCode . ')')
+                                : 'All Menus' ?>
+                        </span>
+                        <i class="bi bi-chevron-down caret"></i>
+                    </button>
+
+                    <div class="sd-menu">
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="soMenuSearch" placeholder="Search menu..." autocomplete="off">
+                        </div>
+                        <div class="sd-list">
+                            <a href="?range=today" class="sd-option <?= $menuCode === '' ? 'selected' : '' ?>" data-search="all menus">
+                                <i class="bi bi-grid-3x3-gap-fill"></i>
+                                <span class="name">All Menus</span>
+                            </a>
+                            <?php foreach ($menus as $m): ?>
+                                <a href="?menu=<?= urlencode($m['menu_code']) ?>&range=all"
+                                    class="sd-option <?= $menuCode === $m['menu_code'] ? 'selected' : '' ?>"
+                                    data-search="<?= htmlspecialchars(strtolower($m['menu_name'] . ' ' . $m['menu_code'])) ?>">
+                                    <i class="bi bi-list-ul"></i>
+                                    <span class="name"><?= htmlspecialchars($m['menu_name']) ?></span>
+                                    <span class="meta">#<?= htmlspecialchars($m['menu_code']) ?></span>
+                                </a>
+                            <?php endforeach; ?>
+                            <div class="sd-empty" id="soMenuEmpty">No matches.</div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="so-tabs">
-                    <a href="?range=today"     class="so-tab <?= $range === 'today'     ? 'active' : '' ?>">Today</a>
-                    <a href="?range=yesterday" class="so-tab <?= $range === 'yesterday' ? 'active' : '' ?>">Yesterday</a>
-                    <a href="?range=week"      class="so-tab <?= $range === 'week'      ? 'active' : '' ?>">Last 7 Days</a>
-                    <a href="?range=month"     class="so-tab <?= $range === 'month'     ? 'active' : '' ?>">This Month</a>
-                    <a href="?range=all"       class="so-tab <?= $range === 'all'       ? 'active' : '' ?>">All Time</a>
+                    <a href="?range=today<?= htmlspecialchars($menuQs) ?>" class="so-tab <?= $range === 'today'     ? 'active' : '' ?>">Today</a>
+                    <a href="?range=yesterday<?= htmlspecialchars($menuQs) ?>" class="so-tab <?= $range === 'yesterday' ? 'active' : '' ?>">Yesterday</a>
+                    <a href="?range=week<?= htmlspecialchars($menuQs) ?>" class="so-tab <?= $range === 'week'      ? 'active' : '' ?>">Last 7 Days</a>
+                    <a href="?range=month<?= htmlspecialchars($menuQs) ?>" class="so-tab <?= $range === 'month'     ? 'active' : '' ?>">This Month</a>
+                    <a href="?range=all<?= htmlspecialchars($menuQs) ?>" class="so-tab <?= $range === 'all'       ? 'active' : '' ?>">All Time</a>
                     <a href="#" class="so-tab <?= $range === 'custom' ? 'active' : '' ?>" id="soCustomTab">Custom</a>
                 </div>
 
                 <div class="so-custom <?= $range === 'custom' ? 'show' : '' ?>" id="soCustomBox">
                     <input type="hidden" name="range" value="<?= $range === 'custom' ? 'custom' : '' ?>" id="soRangeInput">
+                    <?php if ($menuCode !== ''): ?>
+                        <input type="hidden" name="menu" value="<?= htmlspecialchars($menuCode) ?>">
+                    <?php endif; ?>
                     <input type="date" name="from" value="<?= htmlspecialchars($from) ?>">
                     <span>to</span>
                     <input type="date" name="to" value="<?= htmlspecialchars($to) ?>">
@@ -819,30 +1144,9 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
                         <span>Showing <?= count($products) ?> product<?= count($products) === 1 ? '' : 's' ?> · <?= htmlspecialchars($activeLabel) ?></span>
                     </div>
 
-                    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-                        <div class="so-sorts">
-                            <a href="?range=<?= $range ?>&from=<?= urlencode($from) ?>&to=<?= urlencode($to) ?>&sort=qty"
-                               class="so-sort-btn <?= $sort === 'qty' ? 'active' : '' ?>">
-                                <i class="bi bi-sort-down"></i> Quantity
-                            </a>
-                            <a href="?range=<?= $range ?>&from=<?= urlencode($from) ?>&to=<?= urlencode($to) ?>&sort=orders"
-                               class="so-sort-btn <?= $sort === 'orders' ? 'active' : '' ?>">
-                                <i class="bi bi-sort-down"></i> Orders
-                            </a>
-                            <a href="?range=<?= $range ?>&from=<?= urlencode($from) ?>&to=<?= urlencode($to) ?>&sort=revenue"
-                               class="so-sort-btn <?= $sort === 'revenue' ? 'active' : '' ?>">
-                                <i class="bi bi-sort-down"></i> Revenue
-                            </a>
-                            <a href="?range=<?= $range ?>&from=<?= urlencode($from) ?>&to=<?= urlencode($to) ?>&sort=name"
-                               class="so-sort-btn <?= $sort === 'name' ? 'active' : '' ?>">
-                                <i class="bi bi-sort-alpha-down"></i> Name
-                            </a>
-                        </div>
-
-                        <div class="so-search">
-                            <i class="bi bi-search"></i>
-                            <input type="text" id="soSearch" placeholder="Search product..." autocomplete="off">
-                        </div>
+                    <div class="so-search">
+                        <i class="bi bi-search"></i>
+                        <input type="text" id="soSearch" placeholder="Search product or order code..." autocomplete="off">
                     </div>
                 </div>
 
@@ -851,15 +1155,16 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
                     <div class="so-empty">
                         <i class="bi bi-inbox"></i>
                         <h3>No product orders in this range</h3>
-                        <p>Try a different date range.</p>
+                        <p>Try a different menu or date range.</p>
                     </div>
 
                 <?php else: ?>
 
                     <div class="so-bills" id="soBills">
-                        <?php $rank = 1; foreach ($products as $p): ?>
+                        <?php $rank = 1;
+                        foreach ($products as $p): ?>
                             <div class="so-bill"
-                                 data-search="<?= htmlspecialchars(strtolower($p['name'] . ' ' . $p['code'])) ?>">
+                                data-search="<?= htmlspecialchars(strtolower($p['name'] . ' ' . $p['code'] . ' ' . $p['order_codes'])) ?>">
 
                                 <div class="so-bill-rank"><?= $rank++ ?></div>
 
@@ -910,6 +1215,12 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
                         <?php endforeach; ?>
                     </div>
 
+                    <div class="so-empty" id="soNoMatch" style="display:none;">
+                        <i class="bi bi-search"></i>
+                        <h3>No matches</h3>
+                        <p>Try another product name or order code.</p>
+                    </div>
+
                     <div class="so-grand">
                         <div class="so-grand-lbl">
                             <i class="bi bi-receipt-cutoff"></i>
@@ -928,32 +1239,79 @@ $activeLabel = $rangeLabels[$range] ?? 'Today';
 
 
     <script>
-        (function () {
+        /* Menu dropdown */
+        (function() {
+            var wrap = document.getElementById("soMenuWrap");
+            var toggle = document.getElementById("soMenuToggle");
+            var search = document.getElementById("soMenuSearch");
+            var empty = document.getElementById("soMenuEmpty");
+            if (!wrap || !toggle || !search) return;
+
+            var options = wrap.querySelectorAll(".sd-option");
+
+            function filter(q) {
+                var shown = 0;
+                options.forEach(function(o) {
+                    var match = !q || (o.getAttribute("data-search") || "").indexOf(q) !== -1;
+                    o.style.display = match ? "" : "none";
+                    if (match) shown++;
+                });
+                empty.style.display = shown ? "none" : "block";
+            }
+
+            toggle.addEventListener("click", function() {
+                if (wrap.classList.toggle("open")) {
+                    search.value = "";
+                    filter("");
+                    setTimeout(function() {
+                        search.focus();
+                    }, 60);
+                }
+            });
+
+            search.addEventListener("input", function() {
+                filter(this.value.trim().toLowerCase());
+            });
+
+            search.addEventListener("keydown", function(e) {
+                if (e.key === "Enter") e.preventDefault();
+            });
+
+            document.addEventListener("click", function(e) {
+                if (!wrap.contains(e.target)) wrap.classList.remove("open");
+            });
+        })();
+
+        (function() {
             var tab = document.getElementById("soCustomTab");
             var box = document.getElementById("soCustomBox");
             var rangeInput = document.getElementById("soRangeInput");
             if (!tab || !box) return;
 
-            tab.addEventListener("click", function (e) {
+            tab.addEventListener("click", function(e) {
                 e.preventDefault();
                 box.classList.add("show");
                 rangeInput.value = "custom";
             });
         })();
 
-        (function () {
+        (function() {
             var input = document.getElementById("soSearch");
             var wrap = document.getElementById("soBills");
             if (!input || !wrap) return;
 
-            input.addEventListener("input", function () {
+            input.addEventListener("input", function() {
                 var q = this.value.trim().toLowerCase();
                 var rows = wrap.querySelectorAll(".so-bill");
 
-                rows.forEach(function (row) {
+                var shown = 0;
+                rows.forEach(function(row) {
                     var hay = row.getAttribute("data-search") || "";
-                    row.style.display = !q || hay.indexOf(q) !== -1 ? "" : "none";
+                    var match = !q || hay.indexOf(q) !== -1;
+                    row.style.display = match ? "" : "none";
+                    if (match) shown++;
                 });
+                document.getElementById("soNoMatch").style.display = shown ? "none" : "";
             });
         })();
     </script>
