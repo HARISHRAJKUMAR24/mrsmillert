@@ -412,15 +412,7 @@ function fmtDateTime(string $dbDate): string
             transform: translateX(20px);
         }
 
-        .delivery-toggle input:disabled+.slider {
-            background: #ece5da;
-            cursor: not-allowed;
-            opacity: .55;
-        }
 
-        .delivery-toggle input:disabled+.slider::before {
-            background: #f5f0e8;
-        }
 
         .delivery-label {
             font-size: 11px;
@@ -882,7 +874,6 @@ function fmtDateTime(string $dbDate): string
                             <?php else: ?>
                                 <?php foreach ($menus as $m):
                                     $t = menuTimingStatus($m['start_at'], $m['end_at']);
-                                    $isExpired = ($t['key'] === 'expired');
                                     $deliveryOn = ($m['delivery_status'] === 'enabled');
                                 ?>
                                     <tr
@@ -936,27 +927,21 @@ function fmtDateTime(string $dbDate): string
                                         <!-- DELIVERY TOGGLE -->
                                         <td>
                                             <div class="delivery-toggle-wrap">
-                                                <label class="delivery-toggle <?= $isExpired ? 'is-locked' : '' ?>"
+                                                <label class="delivery-toggle"
                                                     data-id="<?= (int) $m['id'] ?>">
                                                     <input type="checkbox"
                                                         class="js-delivery-toggle"
                                                         data-id="<?= (int) $m['id'] ?>"
-                                                        <?= $deliveryOn ? 'checked' : '' ?>
-                                                        <?= $isExpired ? 'disabled' : '' ?>>
+                                                        <?= $deliveryOn ? 'checked' : '' ?>>
                                                     <span class="slider"></span>
                                                 </label>
                                                 <div>
-                                                    <?php if ($isExpired): ?>
-                                                        <div class="delivery-label locked">Not Active</div>
-                                                        <div class="delivery-row-note">Menu expired</div>
-                                                    <?php else: ?>
-                                                        <div class="delivery-label <?= $deliveryOn ? 'on' : 'off' ?> js-delivery-text">
-                                                            <?= $deliveryOn ? 'Enabled' : 'Disabled' ?>
-                                                        </div>
-                                                        <div class="delivery-row-note">
-                                                            <?= $t['key'] === 'upcoming' ? 'Starts soon' : 'Live now' ?>
-                                                        </div>
-                                                    <?php endif; ?>
+                                                    <div class="delivery-label <?= $deliveryOn ? 'on' : 'off' ?> js-delivery-text">
+                                                        <?= $deliveryOn ? 'Enabled' : 'Disabled' ?>
+                                                    </div>
+                                                    <div class="delivery-row-note">
+                                                        <?= $t['key'] === 'upcoming' ? 'Starts soon' : ($t['key'] === 'expired' ? 'Menu expired' : 'Live now') ?>
+                                                    </div>
                                                 </div>
                                             </div>
                                         </td>

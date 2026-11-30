@@ -29,8 +29,8 @@ if (!in_array($status, ['enabled', 'disabled'], true)) {
 
 try {
 
-    // Fetch the menu
-    $stmt = $pdo->prepare("SELECT id, start_at, end_at FROM menus WHERE id = ? LIMIT 1");
+    // Check menu exists
+    $stmt = $pdo->prepare("SELECT id FROM menus WHERE id = ? LIMIT 1");
     $stmt->execute([$id]);
     $menu = $stmt->fetch();
 
@@ -39,18 +39,7 @@ try {
         exit;
     }
 
-    // Block toggling if expired
-    $now   = time();
-    $end   = strtotime($menu['end_at']);
-    if ($end !== false && $now > $end) {
-        echo json_encode([
-            'success' => false,
-            'message' => 'This menu has expired. Delivery status can only be changed on live or upcoming menus.'
-        ]);
-        exit;
-    }
-
-    // Update
+    // Update — no expiry restriction
     $upd = $pdo->prepare("UPDATE menus SET delivery_status = ?, updated_at = NOW() WHERE id = ?");
     $upd->execute([$status, $id]);
 
