@@ -31,23 +31,80 @@ foreach ($menus as $m) {
 }
 $menuCode = $selectedMenu['menu_code'] ?? '';
 
+/* ---------------- BRANCH FILTER ---------------- */
+$branches = [];
+try {
+    $branches = $pdo->query(
+        "SELECT id, branch_name FROM settings_branches ORDER BY branch_name ASC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    $branches = [];
+}
+
+$selectedBranch  = null;
+$requestedBranch = (int)($_GET['branch'] ?? 0);
+foreach ($branches as $br) {
+    if ((int)$br['id'] === $requestedBranch) {
+        $selectedBranch = $br;
+        break;
+    }
+}
+$branchId = (int)($selectedBranch['id'] ?? 0);
+
+/* Branch of an order (needs aliases: o = orders, c = customers)
+   - Pickup           : the pickup branch
+   - Apartment        : the apartment's branch
+   - Individual house : branch_id from the order / customer address_json,
+                        else the branch chosen on the address request */
+function orderBranchSql(): string
+{
+    return <<<'SQL'
+(CASE
+    WHEN o.delivery_mode = 'pickup' THEN o.pickup_branch_id
+    WHEN o.address_type = 'individual_house' THEN COALESCE(
+        NULLIF(CASE WHEN JSON_VALID(o.address_json)
+               THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+        NULLIF(CASE WHEN JSON_VALID(c.address_json)
+               THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+        (SELECT r.created_branch_id FROM customer_address_requests r
+          WHERE r.created_customer_id = c.id AND r.created_branch_id > 0
+          ORDER BY r.id DESC LIMIT 1)
+    )
+    ELSE (SELECT a.branch_id FROM apartments a
+           WHERE a.id = CASE WHEN JSON_VALID(o.address_json)
+                        THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) AS UNSIGNED) END
+           LIMIT 1)
+END)
+SQL;
+}
+
 /* Orders that contain items of the selected menu.
    Orders saved without a menu_code are matched by the menu's date window. */
-$statsWhere  = '';
+$statsWhere  = [];
 $statsParams = [];
 if ($selectedMenu !== null) {
     $like = addcslashes($menuCode, '%_\\');
-    $statsWhere = " WHERE (products_json LIKE ?
-                       OR ((products_json NOT LIKE ? OR products_json LIKE ?)
-                           AND created_at BETWEEN ? AND ?))";
-    $statsParams = [
+    $statsWhere[] = "(o.products_json LIKE ?
+                      OR ((o.products_json NOT LIKE ? OR o.products_json LIKE ?)
+                          AND o.created_at BETWEEN ? AND ?))";
+    array_push(
+        $statsParams,
         '%"menu_code":"' . $like . '"%',
         '%"menu_code":"%',
         '%"menu_code":""%',
         $selectedMenu['start_at'],
-        $selectedMenu['end_at'],
-    ];
+        $selectedMenu['end_at']
+    );
 }
+if ($branchId > 0) {
+    $statsWhere[]  = orderBranchSql() . " = CAST(? AS UNSIGNED)";
+    $statsParams[] = $branchId;
+}
+
+if ($selectedMenu !== null && $branchId > 0) $statsLabel = 'This menu & branch';
+elseif ($selectedMenu !== null)              $statsLabel = 'This menu';
+elseif ($branchId > 0)                       $statsLabel = 'This branch';
+else                                         $statsLabel = 'All time';
 
 /* ---------------- STATS ---------------- */
 $stats = [
@@ -62,11 +119,13 @@ try {
     $st = $pdo->prepare(
         "SELECT
             COUNT(*) AS total,
-            SUM(CASE WHEN payment_status = 'paid' THEN 1 ELSE 0 END) AS paid,
-            SUM(CASE WHEN payment_status = 'unpaid' THEN 1 ELSE 0 END) AS unpaid,
-            SUM(CASE WHEN DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today,
-            SUM(CASE WHEN payment_status = 'paid' THEN total_amount ELSE 0 END) AS revenue
-         FROM orders" . $statsWhere
+            SUM(CASE WHEN o.payment_status = 'paid' THEN 1 ELSE 0 END) AS paid,
+            SUM(CASE WHEN o.payment_status = 'unpaid' THEN 1 ELSE 0 END) AS unpaid,
+            SUM(CASE WHEN DATE(o.created_at) = CURDATE() THEN 1 ELSE 0 END) AS today,
+            SUM(CASE WHEN o.payment_status = 'paid' THEN o.total_amount ELSE 0 END) AS revenue
+         FROM orders o
+         LEFT JOIN customers c ON c.customer_id = o.customer_id"
+         . ($statsWhere ? ' WHERE ' . implode(' AND ', $statsWhere) : '')
     );
     $st->execute($statsParams);
     $s = $st->fetch();
@@ -81,7 +140,7 @@ try {
 } catch (PDOException $e) {
 }
 
-/* AJAX: stat cards for the chosen menu */
+/* AJAX: stat cards for the chosen menu / branch */
 if (($_GET['action'] ?? '') === 'stats') {
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
@@ -92,6 +151,7 @@ if (($_GET['action'] ?? '') === 'stats') {
             'unpaid'  => $stats['unpaid'],
             'today'   => $stats['today'],
             'revenue' => number_format($stats['revenue'], 2),
+            'label'   => $statsLabel,
         ],
     ]);
     exit;
@@ -462,6 +522,30 @@ if (($_GET['action'] ?? '') === 'stats') {
             font-family: "DM Sans", sans-serif;
             text-align: left;
             cursor: pointer;
+        }
+
+        .or-clear-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            height: 40px;
+            padding: 0 16px;
+            border-radius: 11px;
+            border: 1.5px dashed #b51f2c;
+            background: #fff;
+            color: #b51f2c;
+            font-family: "DM Sans", sans-serif;
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: .18s ease;
+        }
+
+        .or-clear-btn:hover {
+            background: #b51f2c;
+            color: #fff;
+            border-style: solid;
         }
 
         .or-date-filter {
@@ -1724,7 +1808,7 @@ if (($_GET['action'] ?? '') === 'stats') {
                 <div class="or-stat">
                     <div class="or-stat-label">Total Orders</div>
                     <div class="or-stat-value" id="orStatTotal"><?= $stats['total'] ?></div>
-                    <div class="or-stat-sub" id="orStatTotalSub"><?= $selectedMenu !== null ? 'This menu' : 'All time' ?></div>
+                    <div class="or-stat-sub" id="orStatTotalSub"><?= htmlspecialchars($statsLabel) ?></div>
                 </div>
 
                 <div class="or-stat green">
@@ -1784,6 +1868,42 @@ if (($_GET['action'] ?? '') === 'stats') {
                     </div>
                 </div>
 
+                <div class="sd-wrap" id="orBranchWrap">
+                    <button type="button" class="sd-toggle" id="orBranchToggle">
+                        <i class="bi bi-shop lead"></i>
+                        <span class="label" id="orBranchLabel">
+                            <?= $selectedBranch !== null
+                                ? htmlspecialchars($selectedBranch['branch_name'])
+                                : 'All Branches' ?>
+                        </span>
+                        <i class="bi bi-chevron-down caret"></i>
+                    </button>
+
+                    <div class="sd-menu">
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="orBranchSearch" placeholder="Search branch..." autocomplete="off">
+                        </div>
+                        <div class="sd-list">
+                            <button type="button" class="sd-option <?= $branchId === 0 ? 'selected' : '' ?>"
+                                data-code="" data-label="All Branches" data-search="all branches">
+                                <i class="bi bi-grid-3x3-gap-fill"></i>
+                                <span class="name">All Branches</span>
+                            </button>
+                            <?php foreach ($branches as $br): ?>
+                                <button type="button" class="sd-option <?= $branchId === (int)$br['id'] ? 'selected' : '' ?>"
+                                    data-code="<?= (int)$br['id'] ?>"
+                                    data-label="<?= htmlspecialchars($br['branch_name']) ?>"
+                                    data-search="<?= htmlspecialchars(strtolower($br['branch_name'])) ?>">
+                                    <i class="bi bi-shop"></i>
+                                    <span class="name"><?= htmlspecialchars($br['branch_name']) ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                            <div class="sd-empty" id="orBranchEmpty">No matches.</div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="or-tabs">
                     <button class="or-tab active" data-filter="all">All</button>
                     <button class="or-tab" data-filter="paid">Paid</button>
@@ -1815,6 +1935,10 @@ if (($_GET['action'] ?? '') === 'stats') {
                     <i class="bi bi-search"></i>
                     <input type="text" id="orSearch" placeholder="Search order code, name, mobile...">
                 </div>
+
+                <button type="button" class="or-clear-btn" id="orClearFilters">
+                    <i class="bi bi-x-circle"></i> Clear Filters
+                </button>
             </div>
 
             <div class="or-card">
@@ -1929,6 +2053,7 @@ if (($_GET['action'] ?? '') === 'stats') {
     <script>
         window.ADMIN_URL = "<?= ADMIN_URL ?>";
         window.ORDERS_MENU = <?= json_encode($menuCode, JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+        window.ORDERS_BRANCH = "<?= $branchId > 0 ? $branchId : '' ?>";
     </script>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>

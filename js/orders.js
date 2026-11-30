@@ -61,7 +61,9 @@
     let activeFilter = "all";
     let activeDate = "all";
     let activeMenu = String(window.ORDERS_MENU || "");
+    let activeBranch = String(window.ORDERS_BRANCH || "");
     let loadSeq = 0;
+    let statsSeq = 0;
     let searchTerm = "";
     let assigningOrderId = 0;
 
@@ -126,6 +128,10 @@
         const hasBoy = !!(o.boy_name && String(o.boy_name).trim() !== "" && o.boy_name !== "—");
         const boyAssigned = (o.delivery_boy_id && Number(o.delivery_boy_id) > 0) || hasBoy;
 
+        const branchLine = o.branch_name
+            ? `<div class="cust-meta" style="margin-top:4px;"><i class="bi bi-shop"></i>${escapeHtml(o.branch_name)}</div>`
+            : "";
+
         let modeCell = "";
         if (isPickup) {
             modeCell = `
@@ -136,14 +142,16 @@
                 <div class="mode-pill mode-delivery"><i class="bi bi-truck"></i> Delivery</div>
                 <div class="mode-pill mode-house" style="margin-top:4px;" title="${escapeHtml(o.full_address || '')}">
                     <i class="bi bi-house-door"></i> Individual House
-                </div>`;
+                </div>
+                ${branchLine}`;
         } else {
             modeCell = `
                 <div class="mode-pill mode-delivery"><i class="bi bi-truck"></i> Delivery</div>
                 <div class="cust-meta" style="margin-top:4px;">
                     ${escapeHtml(o.apartment_name || "—")}
                     ${o.division ? " · Div " + escapeHtml(o.division) : ""}
-                </div>`;
+                </div>
+                ${branchLine}`;
         }
 
         const noteBtnHtml = hasNote
@@ -490,7 +498,7 @@
                     o.order_code || "", o.customer_name || "", o.customer_mobile || "",
                     o.boy_name || "", o.boy_code || "", o.pickup_branch_name || "",
                     o.apartment_name || "", o.full_address || "", o.address_type || "",
-                    o.order_note || ""
+                    o.order_note || "", o.branch_name || ""
                 ].join(" ").toLowerCase();
                 return hay.indexOf(q) !== -1;
             });
@@ -513,6 +521,7 @@
         params.set("date", activeDate);
         params.set("q", "");
         if (activeMenu) params.set("menu", activeMenu);
+        if (activeBranch) params.set("branch", activeBranch);
         const seq = ++loadSeq;
         if (activeDate === "custom") {
             if (dateFrom && dateFrom.value) params.set("from", dateFrom.value);
@@ -727,84 +736,131 @@
     }
 
     /* =========================================================
-       MENU DROPDOWN
+       MENU + BRANCH DROPDOWNS, CLEAR FILTERS
        ========================================================= */
-    const menuWrap = document.getElementById("orMenuWrap");
-    const menuToggle = document.getElementById("orMenuToggle");
-    const menuLabel = document.getElementById("orMenuLabel");
-    const menuSearch = document.getElementById("orMenuSearch");
-    const menuEmpty = document.getElementById("orMenuEmpty");
-    const menuOptions = menuWrap ? menuWrap.querySelectorAll(".sd-option") : [];
-
-    function filterMenus(q) {
-        let shown = 0;
-        menuOptions.forEach(o => {
-            const match = !q || (o.dataset.search || "").indexOf(q) !== -1;
-            o.style.display = match ? "" : "none";
-            if (match) shown++;
-        });
-        if (menuEmpty) menuEmpty.style.display = shown ? "none" : "block";
-    }
-
     function loadStats() {
-        const params = new URLSearchParams({ action: "stats", menu: activeMenu });
-        const requested = activeMenu;
+        const params = new URLSearchParams({ action: "stats", menu: activeMenu, branch: activeBranch });
+        const seq = ++statsSeq;
 
         fetch(window.location.pathname + "?" + params.toString(), { credentials: "same-origin" })
             .then(r => r.json().catch(() => null))
             .then(res => {
-                if (requested !== activeMenu) return;
+                if (seq !== statsSeq) return;
                 if (!res || !res.success) { showToast("Unable to update totals.", true); return; }
                 const set = (id, value) => {
                     const el = document.getElementById(id);
                     if (el) el.textContent = value;
                 };
                 set("orStatTotal", res.data.total);
-                set("orStatTotalSub", activeMenu ? "This menu" : "All time");
+                set("orStatTotalSub", res.data.label);
                 set("orStatPaid", res.data.paid);
                 set("orStatRevenue", res.data.revenue);
                 set("orStatUnpaid", res.data.unpaid);
                 set("orStatToday", res.data.today);
             })
-            .catch(() => showToast("Unable to update totals.", true));
+            .catch(() => {
+                if (seq !== statsSeq) return;
+                showToast("Unable to update totals.", true);
+            });
     }
 
-    if (menuWrap && menuToggle && menuSearch) {
-        menuToggle.addEventListener("click", function () {
-            if (menuWrap.classList.toggle("open")) {
-                menuSearch.value = "";
-                filterMenus("");
-                setTimeout(() => menuSearch.focus(), 60);
+    /* Keep the choice after refresh / back */
+    function saveFiltersInUrl() {
+        const url = new URL(window.location.href);
+        if (activeMenu) url.searchParams.set("menu", activeMenu);
+        else url.searchParams.delete("menu");
+        if (activeBranch) url.searchParams.set("branch", activeBranch);
+        else url.searchParams.delete("branch");
+        window.history.replaceState(null, "", url);
+    }
+
+    function reloadAll() {
+        selectedIds.clear();
+        updateBulkBar();
+        currentPage = 1;
+        loadStats();
+        loadOrders();
+    }
+
+    /* Searchable dropdown. name = "Menu" or "Branch" */
+    function setupDropdown(name, onPick) {
+        const wrap = document.getElementById("or" + name + "Wrap");
+        const toggle = document.getElementById("or" + name + "Toggle");
+        const label = document.getElementById("or" + name + "Label");
+        const search = document.getElementById("or" + name + "Search");
+        const empty = document.getElementById("or" + name + "Empty");
+        if (!wrap || !toggle || !search) return null;
+
+        const options = wrap.querySelectorAll(".sd-option");
+
+        function filterOptions(q) {
+            let shown = 0;
+            options.forEach(o => {
+                const match = !q || (o.dataset.search || "").indexOf(q) !== -1;
+                o.style.display = match ? "" : "none";
+                if (match) shown++;
+            });
+            if (empty) empty.style.display = shown ? "none" : "block";
+        }
+
+        function select(opt) {
+            options.forEach(o => o.classList.toggle("selected", o === opt));
+            if (label) label.textContent = opt.dataset.label;
+            wrap.classList.remove("open");
+        }
+
+        toggle.addEventListener("click", function () {
+            if (wrap.classList.toggle("open")) {
+                search.value = "";
+                filterOptions("");
+                setTimeout(() => search.focus(), 60);
             }
         });
 
-        menuSearch.addEventListener("input", function () {
-            filterMenus(this.value.trim().toLowerCase());
+        search.addEventListener("input", function () {
+            filterOptions(this.value.trim().toLowerCase());
         });
 
-        menuOptions.forEach(opt => {
+        options.forEach(opt => {
             opt.addEventListener("click", function () {
-                activeMenu = this.dataset.code || "";
-                menuOptions.forEach(o => o.classList.toggle("selected", o === this));
-                if (menuLabel) menuLabel.textContent = this.dataset.label;
-                menuWrap.classList.remove("open");
-
-                /* Keep the choice after refresh / back */
-                const url = new URL(window.location.href);
-                if (activeMenu) url.searchParams.set("menu", activeMenu);
-                else url.searchParams.delete("menu");
-                window.history.replaceState(null, "", url);
-
-                selectedIds.clear();
-                updateBulkBar();
-                currentPage = 1;
-                loadStats();
-                loadOrders();
+                select(this);
+                onPick(this.dataset.code || "");
+                saveFiltersInUrl();
+                reloadAll();
             });
         });
 
         document.addEventListener("click", function (e) {
-            if (!menuWrap.contains(e.target)) menuWrap.classList.remove("open");
+            if (!wrap.contains(e.target)) wrap.classList.remove("open");
+        });
+
+        return { reset: () => { if (options[0]) select(options[0]); } };
+    }
+
+    const menuDd = setupDropdown("Menu", code => { activeMenu = code; });
+    const branchDd = setupDropdown("Branch", code => { activeBranch = code; });
+
+    const clearFiltersBtn = document.getElementById("orClearFilters");
+    if (clearFiltersBtn) {
+        clearFiltersBtn.addEventListener("click", function () {
+            activeMenu = "";
+            activeBranch = "";
+            activeFilter = "all";
+            activeDate = "all";
+            searchTerm = "";
+
+            if (menuDd) menuDd.reset();
+            if (branchDd) branchDd.reset();
+            tabs.forEach(t => t.classList.toggle("active", t.dataset.filter === "all"));
+            if (dateSelect) dateSelect.value = "all";
+            if (dateFrom) dateFrom.value = "";
+            if (dateTo) dateTo.value = "";
+            if (dateCustom) dateCustom.style.display = "none";
+            clearTimeout(searchTimer);
+            if (searchInput) searchInput.value = "";
+
+            saveFiltersInUrl();
+            reloadAll();
         });
     }
 

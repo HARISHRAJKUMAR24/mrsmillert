@@ -29,7 +29,7 @@ try {
             if (preg_match('#^https?://#i', $raw)) {
                 $full = $raw;
             } else {
-                $full = rtrim(MAIN_URL, '/') . '/' . ltrim($raw, '/');
+                $full = rtrim(ADMIN_URL, '/') . '/' . ltrim($raw, '/');
             }
         }
 

@@ -4,10 +4,11 @@
    File: ./ajax/menu-apartment-orders.php
 
    Actions:
-     - menus                     → list all menus
-     - apartments_with_orders    → apartments (+ Individual House bucket)
-                                    that have orders in a menu
-     - summary                   → products + orders for menu + apt/IH
+     - menus               → list all menus
+     - branches            → list all branches
+     - branch_apartments   → apartments of a branch (+ Individual House)
+                              with order counts for a menu
+     - summary             → products + orders for menu + ticked items
 
    MENU FILTER:
    - An order belongs to a menu ONLY when an item inside
@@ -15,6 +16,10 @@
    - Products / qty count only the items of the selected menu.
 
    NOTE:
+   - branch_id = 0 means All Branches.
+   - An apartment's branch is apartments.branch_id. An individual house's
+     branch comes from the order address, then the customer address,
+     then the approved address request.
    - orders has NO customer_name / customer_mobile / apartment_* / division
      columns. All of these live either in `customers` or inside
      `orders.address_json`.
@@ -42,6 +47,58 @@ const IH_APARTMENT_NAME = 'Individual House';
 function menuLikePattern(string $menuCode): string
 {
     return '%"menu_code":"' . addcslashes($menuCode, '\\%_') . '"%';
+}
+
+/* Branch of an individual house order (aliases: o = orders, c = customers) */
+function ihBranchSql(): string
+{
+    return <<<'SQL'
+COALESCE(
+    NULLIF(CASE WHEN JSON_VALID(o.address_json)
+           THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+    NULLIF(CASE WHEN JSON_VALID(c.address_json)
+           THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+    (SELECT r.created_branch_id FROM customer_address_requests r
+      WHERE r.created_customer_id = c.id AND r.created_branch_id > 0
+      ORDER BY r.id DESC LIMIT 1)
+)
+SQL;
+}
+
+/* apartment_id stored inside orders.address_json */
+function orderApartmentSql(): string
+{
+    return "(CASE WHEN JSON_VALID(o.address_json)
+             THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) AS UNSIGNED)
+             ELSE 0 END)";
+}
+
+/* Adds the selected date filter to the WHERE list */
+function addDateFilter(array &$where, array &$params): void
+{
+    $date = trim($_GET['date'] ?? 'all');
+    $from = trim($_GET['from'] ?? '');
+    $to   = trim($_GET['to']   ?? '');
+
+    if ($date === 'today') {
+        $where[] = "DATE(o.created_at) = CURDATE()";
+    } elseif ($date === 'yesterday') {
+        $where[] = "DATE(o.created_at) = DATE_SUB(CURDATE(), INTERVAL 1 DAY)";
+    } elseif ($date === 'week') {
+        $where[] = "o.created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)";
+    } elseif ($date === 'month') {
+        $where[] = "YEAR(o.created_at) = YEAR(CURDATE())
+                    AND MONTH(o.created_at) = MONTH(CURDATE())";
+    } elseif ($date === 'custom') {
+        if ($from !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $from)) {
+            $where[]  = "DATE(o.created_at) >= ?";
+            $params[] = $from;
+        }
+        if ($to !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) {
+            $where[]  = "DATE(o.created_at) <= ?";
+            $params[] = $to;
+        }
+    }
 }
 
 try {
@@ -73,11 +130,28 @@ try {
     }
 
     /* =========================================================
-       ACTION: apartments_with_orders
+       ACTION: branches
        ========================================================= */
-    if ($action === 'apartments_with_orders') {
+    if ($action === 'branches') {
+
+        $rows = $pdo->query(
+            "SELECT id, branch_name FROM settings_branches ORDER BY branch_name ASC"
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        $out = [];
+        foreach ($rows as $r) {
+            $out[] = ['id' => (int)$r['id'], 'branch_name' => $r['branch_name']];
+        }
+        jsonResponse(true, 'OK', $out);
+    }
+
+    /* =========================================================
+       ACTION: branch_apartments
+       ========================================================= */
+    if ($action === 'branch_apartments') {
 
         $menuCode = trim($_GET['menu_code'] ?? '');
+        $branchId = max(0, (int)($_GET['branch_id'] ?? 0));
         if ($menuCode === '') jsonResponse(false, 'Menu required.');
 
         $mStmt = $pdo->prepare(
@@ -87,73 +161,114 @@ try {
         $menu = $mStmt->fetch(PDO::FETCH_ASSOC);
         if (!$menu) jsonResponse(false, 'Menu not found.');
 
-        /* Extract apartment fields from address_json for grouping */
-        $sql = "SELECT
-                    CASE WHEN JSON_VALID(o.address_json)
-                         THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) AS UNSIGNED)
-                         ELSE 0 END AS apartment_id,
-                    CASE WHEN JSON_VALID(o.address_json)
-                         THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_code'))
-                         ELSE NULL END AS apartment_code,
+        $baseWhere  = ["o.status <> 'cancelled'", "o.products_json LIKE ?"];
+        $baseParams = [menuLikePattern($menu['menu_code'])];
+        addDateFilter($baseWhere, $baseParams);
+        $baseSql = implode(' AND ', $baseWhere);
+
+        /* Order count per apartment */
+        $stmt = $pdo->prepare(
+            "SELECT " . orderApartmentSql() . " AS apartment_id,
                     CASE WHEN JSON_VALID(o.address_json)
                          THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_name'))
-                         ELSE NULL END AS apartment_name,
-                    o.address_type,
-                    COUNT(DISTINCT o.id) AS order_count
-                FROM orders o
-                WHERE o.status <> 'cancelled'
-                  AND o.products_json LIKE ?
-                  AND (
-                        o.address_type IN ('apartment', 'individual_house')
-                        OR o.delivery_mode = 'delivery'
-                      )
-                GROUP BY apartment_id, apartment_code, apartment_name, o.address_type
-                ORDER BY apartment_name ASC";
-
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute([menuLikePattern($menu['menu_code'])]);
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-        $apartments   = [];
-        $ihOrderCount = 0;
-
-        foreach ($rows as $r) {
-            $count = (int)$r['order_count'];
-
-            /* Individual house bucket */
-            if (($r['address_type'] ?? '') === 'individual_house'
-                || (int)$r['apartment_id'] <= 0
-                || empty($r['apartment_name'])) {
-                $ihOrderCount += $count;
-                continue;
-            }
-
+                         END AS apartment_name
+             FROM orders o
+             WHERE $baseSql AND o.address_type = 'apartment'"
+        );
+        $stmt->execute($baseParams);
+        $counts = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
             $key = (int)$r['apartment_id'];
-            if (!isset($apartments[$key])) {
-                $apartments[$key] = [
-                    'id'             => (int)$r['apartment_id'],
-                    'apartment_code' => $r['apartment_code'] ?? '',
-                    'apartment_name' => $r['apartment_name'] ?? '',
-                    'order_count'    => 0,
-                ];
+            if (!isset($counts[$key])) {
+                $counts[$key] = ['apartment_name' => $r['apartment_name'], 'order_count' => 0];
             }
-            $apartments[$key]['order_count'] += $count;
+            $counts[$key]['order_count']++;
         }
 
-        $out = array_values($apartments);
+        /* Order count per individual house branch (0 = no branch) */
+        $stmt = $pdo->prepare(
+            "SELECT " . ihBranchSql() . " AS branch_id
+             FROM orders o
+             LEFT JOIN customers c ON c.customer_id = o.customer_id
+             WHERE $baseSql AND o.address_type = 'individual_house'"
+        );
+        $stmt->execute($baseParams);
+        $ihByBranch = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $key = (int)$r['branch_id'];
+            $ihByBranch[$key] = ($ihByBranch[$key] ?? 0) + 1;
+        }
 
-        /* Put Individual House at the end */
-        if ($ihOrderCount > 0) {
-            $out[] = [
-                'id'             => IH_APARTMENT_ID,
-                'apartment_code' => IH_APARTMENT_CODE,
-                'apartment_name' => IH_APARTMENT_NAME,
-                'order_count'    => $ihOrderCount,
-                'is_individual'  => true,
+        $branchIds = array_map('intval', $pdo->query(
+            "SELECT id FROM settings_branches"
+        )->fetchAll(PDO::FETCH_COLUMN));
+
+        $apartments = $pdo->query(
+            "SELECT id, apartment_code, apartment_name, branch_id
+             FROM apartments ORDER BY apartment_name ASC"
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        $items      = [];
+        $unassigned = 0; /* orders that no single branch can show */
+        $knownIds   = [];
+
+        foreach ($apartments as $a) {
+            $id        = (int)$a['id'];
+            $aptBranch = (int)$a['branch_id'];
+            $count     = (int)($counts[$id]['order_count'] ?? 0);
+            $knownIds[$id] = true;
+
+            if (!in_array($aptBranch, $branchIds, true)) $unassigned += $count;
+            if ($branchId > 0 && $aptBranch !== $branchId) continue;
+
+            $items[] = [
+                'id'             => $id,
+                'apartment_code' => $a['apartment_code'],
+                'apartment_name' => $a['apartment_name'],
+                'order_count'    => $count,
+                'is_individual'  => false,
             ];
         }
 
-        jsonResponse(true, 'OK', $out);
+        /* All Branches: keep orders of apartments that were deleted */
+        foreach ($counts as $id => $r) {
+            if ($id <= 0 || isset($knownIds[$id])) continue;
+            $unassigned += (int)$r['order_count'];
+            if ($branchId > 0) continue;
+            $items[] = [
+                'id'             => $id,
+                'apartment_code' => '',
+                'apartment_name' => ($r['apartment_name'] ?: 'Apartment ' . $id) . ' (deleted)',
+                'order_count'    => (int)$r['order_count'],
+                'is_individual'  => false,
+            ];
+        }
+
+        /* Apartments with orders first, then by name */
+        usort($items, function ($a, $b) {
+            $x = ($b['order_count'] > 0) <=> ($a['order_count'] > 0);
+            return $x !== 0 ? $x : strcasecmp($a['apartment_name'], $b['apartment_name']);
+        });
+
+        foreach ($ihByBranch as $id => $count) {
+            if (!in_array((int)$id, $branchIds, true)) $unassigned += $count;
+        }
+
+        /* Individual House is always the first tick */
+        array_unshift($items, [
+            'id'             => IH_APARTMENT_ID,
+            'apartment_code' => IH_APARTMENT_CODE,
+            'apartment_name' => IH_APARTMENT_NAME,
+            'order_count'    => $branchId > 0
+                ? (int)($ihByBranch[$branchId] ?? 0)
+                : (int)array_sum($ihByBranch),
+            'is_individual'  => true,
+        ]);
+
+        jsonResponse(true, 'OK', [
+            'items'             => $items,
+            'unassigned_orders' => $branchId > 0 ? $unassigned : 0,
+        ]);
     }
 
     /* =========================================================
@@ -161,28 +276,19 @@ try {
        ========================================================= */
     if ($action === 'summary') {
 
-        $apartmentId = (int)($_GET['apartment_id'] ?? 0);
-        $menuCode    = trim($_GET['menu_code'] ?? '');
-        $date        = trim($_GET['date'] ?? 'all');
-        $from        = trim($_GET['from'] ?? '');
-        $to          = trim($_GET['to']   ?? '');
+        $menuCode = trim($_GET['menu_code'] ?? '');
+        $branchId = max(0, (int)($_GET['branch_id'] ?? 0));
 
-        if ($apartmentId === 0) jsonResponse(false, 'Invalid apartment.');
-        if ($menuCode === '')   jsonResponse(false, 'Menu required.');
+        /* Ticked items, e.g. "3,4,-1" (-1 = Individual House) */
+        $ids = array_values(array_unique(array_map(
+            'intval',
+            explode(',', (string)($_GET['apartment_ids'] ?? ''))
+        )));
+        $aptIds    = array_values(array_filter($ids, function ($id) { return $id > 0; }));
+        $includeIH = in_array(IH_APARTMENT_ID, $ids, true);
 
-        $isIndividual = ($apartmentId === IH_APARTMENT_ID);
-
-        /* Apartment (for real apartments only) */
-        $apt = null;
-        if (!$isIndividual) {
-            $aStmt = $pdo->prepare(
-                "SELECT id, apartment_code, apartment_name
-                 FROM apartments WHERE id = ? LIMIT 1"
-            );
-            $aStmt->execute([$apartmentId]);
-            $apt = $aStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$apt) jsonResponse(false, 'Apartment not found.');
-        }
+        if (!$aptIds && !$includeIH) jsonResponse(false, 'Tick at least one apartment.');
+        if ($menuCode === '')        jsonResponse(false, 'Menu required.');
 
         /* Menu */
         $mStmt = $pdo->prepare(
@@ -200,44 +306,25 @@ try {
         ];
         $params = [menuLikePattern($menu['menu_code'])];
 
-        if ($isIndividual) {
-            $where[] = "(
-                o.address_type = 'individual_house'
-                OR (
-                    JSON_VALID(o.address_json)
-                    AND (
-                        JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) IS NULL
-                        OR JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_name')) IS NULL
-                    )
-                    AND o.delivery_mode = 'delivery'
-                )
-            )";
-        } else {
-            $where[] = "o.address_type = 'apartment'";
-            $where[] = "CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) AS UNSIGNED) = ?";
-            $params[] = $apartmentId;
+        $placeWhere = [];
+
+        if ($aptIds) {
+            /* ids are integers, safe to place directly */
+            $placeWhere[] = "(o.address_type = 'apartment' AND "
+                . orderApartmentSql() . " IN (" . implode(',', $aptIds) . "))";
         }
 
-        /* Date filter */
-        if ($date === 'today') {
-            $where[] = "DATE(o.created_at) = CURDATE()";
-        } elseif ($date === 'yesterday') {
-            $where[] = "DATE(o.created_at) = DATE_SUB(CURDATE(), INTERVAL 1 DAY)";
-        } elseif ($date === 'week') {
-            $where[] = "o.created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)";
-        } elseif ($date === 'month') {
-            $where[] = "YEAR(o.created_at) = YEAR(CURDATE())
-                        AND MONTH(o.created_at) = MONTH(CURDATE())";
-        } elseif ($date === 'custom') {
-            if ($from !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $from)) {
-                $where[]  = "DATE(o.created_at) >= ?";
-                $params[] = $from;
+        if ($includeIH) {
+            $ihWhere = "o.address_type = 'individual_house'";
+            if ($branchId > 0) {
+                $ihWhere .= " AND " . ihBranchSql() . " = " . $branchId;
             }
-            if ($to !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) {
-                $where[]  = "DATE(o.created_at) <= ?";
-                $params[] = $to;
-            }
+            $placeWhere[] = "($ihWhere)";
         }
+
+        $where[] = '(' . implode(' OR ', $placeWhere) . ')';
+
+        addDateFilter($where, $params);
 
         $whereSql = 'WHERE ' . implode(' AND ', $where);
 
@@ -253,13 +340,15 @@ try {
                     CASE WHEN JSON_VALID(o.address_json)
                          THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.full_address'))
                          ELSE NULL END AS full_address,
+                    CASE WHEN JSON_VALID(o.address_json)
+                         THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_name'))
+                         ELSE NULL END AS apartment_name,
                     o.subtotal, o.total_amount,
                     o.products_json, o.status, o.payment_status, o.created_at
                 FROM orders o
                 LEFT JOIN customers c ON c.customer_id = o.customer_id
                 $whereSql
-                ORDER BY o.created_at DESC, o.id DESC
-                LIMIT 500";
+                ORDER BY o.created_at DESC, o.id DESC";
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
@@ -332,6 +421,7 @@ try {
                 'customer_name'   => $r['customer_name']   ?: '—',
                 'customer_mobile' => $r['customer_mobile'] ?: '—',
                 'address_type'    => $r['address_type'] ?: 'apartment',
+                'apartment_name'  => $r['apartment_name'] ?: '',
                 'division'        => $divisionLabel,
                 'status'          => $r['status'],
                 'payment_status'  => $r['payment_status'],
@@ -364,10 +454,6 @@ try {
         usort($products, fn($a, $b) => $b['qty'] - $a['qty']);
 
         jsonResponse(true, 'OK', [
-            'apartment_id'   => $isIndividual ? IH_APARTMENT_ID : (int)$apt['id'],
-            'apartment_code' => $isIndividual ? IH_APARTMENT_CODE : $apt['apartment_code'],
-            'apartment_name' => $isIndividual ? IH_APARTMENT_NAME : $apt['apartment_name'],
-            'is_individual'  => $isIndividual,
             'menu_code'      => $menu['menu_code'],
             'menu_name'      => $menu['menu_name'],
             'kpis' => [

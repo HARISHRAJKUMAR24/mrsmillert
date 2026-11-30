@@ -912,7 +912,7 @@ $siteName = $settings['username'] ?? 'Mrs Mill@';
         .ar-preview img {
             width: 100%;
             max-height: 200px;
-            object-fit: cover;
+            object-fit: contain;
             display: block;
         }
 
@@ -1110,20 +1110,20 @@ $siteName = $settings['username'] ?? 'Mrs Mill@';
                         </div>
                     </div>
 
+                    <!-- ============= BRANCH (both types) ============= -->
+                    <div class="ar-modal-field">
+                        <label>Branch</label>
+                        <select id="arBranch">
+                            <option value="">— Select Branch —</option>
+                        </select>
+                    </div>
+
                     <!-- ============= APARTMENT BLOCK ============= -->
                     <div id="arAptBlock">
-                        <div class="ar-modal-row">
-                            <div class="ar-modal-field">
-                                <label>Apartment Name</label>
-                                <input type="text" id="arApartment" maxlength="200" placeholder="Existing or new apartment name">
-                                <p class="ar-modal-hint">If this name doesn't exist, a new apartment will be created.</p>
-                            </div>
-                            <div class="ar-modal-field">
-                                <label>Branch</label>
-                                <select id="arBranch">
-                                    <option value="">— Select Branch —</option>
-                                </select>
-                            </div>
+                        <div class="ar-modal-field">
+                            <label>Apartment Name</label>
+                            <input type="text" id="arApartment" maxlength="200" placeholder="Existing or new apartment name">
+                            <p class="ar-modal-hint">If this name doesn't exist, a new apartment will be created.</p>
                         </div>
 
                         <div class="ar-modal-field">
@@ -1175,13 +1175,14 @@ $siteName = $settings['username'] ?? 'Mrs Mill@';
                                 <input type="number" id="arHouseDeliveryCharge" min="0" step="0.01" placeholder="0.00">
                             </div>
                         </div>
-                        <div class="ar-modal-field">
-                            <label>House Image URL / Path</label>
-                            <input type="text" id="arHouseImage" maxlength="600" placeholder="uploads/houses/.../image.jpg">
-                            <p class="ar-modal-hint">Leave blank to hide the image preview.</p>
-                        </div>
                         <div id="arMapPreview" class="ar-preview" style="display:none;"></div>
-                        <div id="arImagePreview" class="ar-preview" style="display:none;"></div>
+                    </div>
+
+                    <!-- ============= HOUSE IMAGE (both types) ============= -->
+                    <input type="hidden" id="arHouseImage">
+                    <div class="ar-modal-field" id="arImageField" style="display:none;">
+                        <label>House Image</label>
+                        <div id="arImagePreview" class="ar-preview"></div>
                     </div>
                 </div>
 
@@ -1201,7 +1202,7 @@ $siteName = $settings['username'] ?? 'Mrs Mill@';
     </script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="<?= ADMIN_URL ?>js/main.js"></script>
-    <script src="<?= ADMIN_URL ?>js/address-requests.js"></script>
+    <script src="<?= ADMIN_URL ?>js/address-requests.js?v=<?= @filemtime(__DIR__ . '/js/address-requests.js') ?>"></script>
 </body>
 
 </html>

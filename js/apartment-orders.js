@@ -1,8 +1,8 @@
 /* =========================================================
    MRS MILL@ — MENU + APARTMENT ORDERS
    File: ./js/apartment-orders.js
-   - Apartment vs Individual House segmented toggle
-   - IH queries summary with apartment_id = -1
+   - Menu → Branch → tick apartments (multi select)
+   - Individual House is one of the ticks (id = -1)
    - A slow old request can never replace the newly selected filter
    ========================================================= */
 
@@ -13,8 +13,6 @@
         ? window.ADMIN_URL
         : "./";
 
-    const IH_ID = "-1";
-
     /* DOM — Menu */
     const menuDdWrap    = document.getElementById("aoMenuDdWrap");
     const menuDdToggle  = document.getElementById("aoMenuDdToggle");
@@ -23,20 +21,21 @@
     const menuDdList    = document.getElementById("aoMenuDdList");
     const menuCodeInput = document.getElementById("aoMenuCode");
 
-    /* DOM — Address type toggle */
-    const segWrap   = document.getElementById("aoAddressSeg");
-    const segBtns   = segWrap ? segWrap.querySelectorAll("button[data-type]") : [];
-    const aptWrap   = document.getElementById("aoAptWrap");
-    const ihNote    = document.getElementById("aoIHNote");
+    /* DOM — Branch */
+    const branchDdWrap   = document.getElementById("aoBranchDdWrap");
+    const branchDdToggle = document.getElementById("aoBranchDdToggle");
+    const branchDdLabel  = document.getElementById("aoBranchDdLabel");
+    const branchDdSearch = document.getElementById("aoBranchDdSearch");
+    const branchDdList   = document.getElementById("aoBranchDdList");
+    const branchIdInput  = document.getElementById("aoBranchId");
 
-    /* DOM — Apartment */
-    const aptDdWrap    = document.getElementById("aoAptDdWrap");
-    const aptDdToggle  = document.getElementById("aoAptDdToggle");
-    const aptDdLabel   = document.getElementById("aoAptDdLabel");
-    const aptDdSearch  = document.getElementById("aoAptDdSearch");
-    const aptDdList    = document.getElementById("aoAptDdList");
-    const aptIdInput   = document.getElementById("aoApartmentId");
-    const aptCodeInput = document.getElementById("aoApartmentCode");
+    /* DOM — Apartment tick list */
+    const pickList   = document.getElementById("aoPickList");
+    const pickSearch = document.getElementById("aoPickSearch");
+    const pickAll    = document.getElementById("aoPickAll");
+    const pickClear  = document.getElementById("aoPickClear");
+    const pickCount  = document.getElementById("aoPickCount");
+    const pickNote   = document.getElementById("aoPickNote");
 
     /* DOM — Date */
     const dateFilter = document.getElementById("aoDateFilter");
@@ -53,10 +52,13 @@
     const resultsWrap = document.getElementById("aoResultsWrap");
 
     /* STATE */
-    let menusCache      = [];
-    let apartmentsCache = [];
-    let requestSeq      = 0;
-    let activeType      = "apartment"; /* 'apartment' | 'individual_house' */
+    let menusCache    = [];
+    let branchesCache = null;       /* null = still loading */
+    let items         = [];         /* ticks shown for menu + branch */
+    const selected    = new Set();  /* ticked ids (strings) */
+    let requestSeq    = 0;
+    let listSeq       = 0;
+    let loadTimer     = null;
 
     /* HELPERS */
     function esc(s) {
@@ -104,58 +106,6 @@
     }
 
     /* =========================================
-       ADDRESS TYPE TOGGLE
-       ========================================= */
-    function setActiveType(type) {
-        activeType = type;
-
-        segBtns.forEach(b => {
-            b.classList.toggle("active", b.dataset.type === type);
-        });
-
-        if (type === "individual_house") {
-            /* Hide apartment dropdown, show IH note */
-            if (aptWrap) aptWrap.style.display = "none";
-            if (ihNote)  ihNote.style.display = "flex";
-            closeAptDd();
-
-            /* Clear apartment selection; use sentinel */
-            aptIdInput.value   = IH_ID;
-            aptCodeInput.value = "INDIVIDUAL";
-
-            /* If menu is selected → load results immediately */
-            if (menuCodeInput.value) {
-                loadOrders();
-            } else {
-                resetResults();
-            }
-        } else {
-            /* Apartment mode → show dropdown */
-            if (aptWrap) aptWrap.style.display = "";
-            if (ihNote)  ihNote.style.display = "none";
-
-            /* Reset selection */
-            aptIdInput.value   = "";
-            aptCodeInput.value = "";
-            aptDdLabel.textContent = menuCodeInput.value
-                ? "— Select apartment —"
-                : "— Select menu first —";
-            aptDdLabel.classList.add("placeholder");
-            aptDdToggle.classList.remove("has-value");
-            aptDdToggle.disabled = !menuCodeInput.value;
-
-            resetResults();
-        }
-    }
-
-    segBtns.forEach(btn => {
-        btn.addEventListener("click", function () {
-            if (btn.classList.contains("active")) return;
-            setActiveType(btn.dataset.type);
-        });
-    });
-
-    /* =========================================
        MENU DROPDOWN
        ========================================= */
     function renderMenuOptions(query) {
@@ -194,7 +144,7 @@
 
     function openMenuDd() {
         menuDdWrap.classList.add("open");
-        closeAptDd();
+        closeBranchDd();
         if (menuDdSearch) {
             menuDdSearch.value = "";
             setTimeout(() => menuDdSearch.focus(), 60);
@@ -227,137 +177,247 @@
         menuDdToggle.classList.add("has-value");
 
         closeMenuDd();
-
-        /* Reset apartment side */
-        apartmentsCache    = [];
-        aptDdToggle.disabled = false;
-
-        aptIdInput.value   = "";
-        aptCodeInput.value = "";
-        aptDdLabel.textContent = "— Select apartment —";
-        aptDdLabel.classList.add("placeholder");
-        aptDdToggle.classList.remove("has-value");
-
-        /* If IH is active, immediately load */
-        if (activeType === "individual_house") {
-            aptIdInput.value   = IH_ID;
-            aptCodeInput.value = "INDIVIDUAL";
-            loadOrders();
-        } else {
-            resetResults();
-        }
+        loadList(false);
     });
 
     /* =========================================
-       APARTMENT DROPDOWN
+       BRANCH DROPDOWN
        ========================================= */
-    function renderAptOptions(query) {
-        if (!aptDdList) return;
+    function renderBranchOptions(query) {
+        if (!branchDdList) return;
 
-        if (!apartmentsCache.length) {
-            aptDdList.innerHTML = `<div class="sd-empty">No apartments with orders in this menu.</div>`;
+        if (branchesCache === null) {
+            branchDdList.innerHTML = `<div class="sd-empty">Loading branches…</div>`;
             return;
         }
 
         const q = (query || "").trim().toLowerCase();
+        const all = [{ id: 0, branch_name: "All Branches" }].concat(branchesCache);
         const list = q
-            ? apartmentsCache.filter(a =>
-                (a.apartment_name || "").toLowerCase().includes(q) ||
-                (a.apartment_code || "").toLowerCase().includes(q))
-            : apartmentsCache;
+            ? all.filter(b => (b.branch_name || "").toLowerCase().includes(q))
+            : all;
 
         if (!list.length) {
-            aptDdList.innerHTML = `<div class="sd-empty">No matches.</div>`;
+            branchDdList.innerHTML = `<div class="sd-empty">No matches.</div>`;
             return;
         }
 
-        aptDdList.innerHTML = list.slice(0, 80).map(a => {
-            const selected = String(aptIdInput.value) === String(a.id);
-            const count    = a.order_count || 0;
+        branchDdList.innerHTML = list.map(b => {
+            const isSel = branchIdInput.value !== "" && String(branchIdInput.value) === String(b.id);
             return `
-                <div class="sd-option ${selected ? 'selected' : ''}"
-                     data-id="${a.id}"
-                     data-code="${esc(a.apartment_code)}"
-                     data-name="${esc(a.apartment_name)}">
-                    <i class="bi bi-building"></i>
-                    <div class="name">${esc(a.apartment_name)}</div>
-                    <div class="meta">${count} order${count === 1 ? '' : 's'}</div>
+                <div class="sd-option ${isSel ? 'selected' : ''}"
+                     data-id="${b.id}"
+                     data-name="${esc(b.branch_name)}">
+                    <i class="bi bi-shop"></i>
+                    <div class="name">${esc(b.branch_name)}</div>
                 </div>
             `;
         }).join("");
     }
 
-    function openAptDd() {
-        if (aptDdToggle.disabled) return;
-
-        aptDdWrap.classList.add("open");
+    function openBranchDd() {
+        branchDdWrap.classList.add("open");
         closeMenuDd();
-
-        if (aptDdSearch) {
-            aptDdSearch.value = "";
-            setTimeout(() => aptDdSearch.focus(), 60);
+        if (branchDdSearch) {
+            branchDdSearch.value = "";
+            setTimeout(() => branchDdSearch.focus(), 60);
         }
-
-        if (!apartmentsCache.length) {
-            aptDdList.innerHTML = `<div class="sd-empty">Loading apartments…</div>`;
-
-            const requestedMenu = menuCodeInput.value;
-
-            ajaxCall("apartments_with_orders", {
-                menu_code: requestedMenu
-            })
-                .then(res => {
-                    if (requestedMenu !== menuCodeInput.value) return; /* menu changed */
-                    if (!res || !res.success || !Array.isArray(res.data)) {
-                        aptDdList.innerHTML = `<div class="sd-empty">${esc((res && res.message) || 'Failed to load.')}</div>`;
-                        return;
-                    }
-                    /* Keep only real apartments — IH is a toggle now */
-                    apartmentsCache = res.data.filter(a => !a.is_individual && Number(a.id) > 0);
-                    renderAptOptions("");
-                })
-                .catch(() => {
-                    if (requestedMenu !== menuCodeInput.value) return;
-                    aptDdList.innerHTML = `<div class="sd-empty">Unable to connect.</div>`;
-                });
-        } else {
-            renderAptOptions("");
-        }
+        renderBranchOptions("");
     }
 
-    function closeAptDd() {
-        aptDdWrap.classList.remove("open");
+    function closeBranchDd() {
+        branchDdWrap.classList.remove("open");
     }
 
-    aptDdToggle?.addEventListener("click", function (e) {
+    branchDdToggle?.addEventListener("click", function (e) {
         e.stopPropagation();
-        if (aptDdToggle.disabled) return;
-        if (aptDdWrap.classList.contains("open")) closeAptDd();
-        else openAptDd();
+        if (branchDdWrap.classList.contains("open")) closeBranchDd();
+        else openBranchDd();
     });
 
-    aptDdSearch?.addEventListener("input", function () {
-        renderAptOptions(this.value);
+    branchDdSearch?.addEventListener("input", function () {
+        renderBranchOptions(this.value);
     });
 
-    aptDdList?.addEventListener("click", function (e) {
+    branchDdList?.addEventListener("click", function (e) {
         const opt = e.target.closest(".sd-option");
         if (!opt) return;
 
-        aptIdInput.value   = opt.dataset.id;
-        aptCodeInput.value = opt.dataset.code;
+        branchIdInput.value = opt.dataset.id;
 
-        aptDdLabel.textContent = opt.dataset.name;
-        aptDdLabel.classList.remove("placeholder");
-        aptDdToggle.classList.add("has-value");
+        branchDdLabel.textContent = opt.dataset.name;
+        branchDdLabel.classList.remove("placeholder");
+        branchDdToggle.classList.add("has-value");
 
-        closeAptDd();
-        loadOrders();
+        closeBranchDd();
+        loadList(false);
+    });
+
+    /* =========================================
+       APARTMENT TICK LIST
+       ========================================= */
+    function visibleItems() {
+        const q = (pickSearch.value || "").trim().toLowerCase();
+        return q
+            ? items.filter(a =>
+                (a.apartment_name || "").toLowerCase().includes(q) ||
+                (a.apartment_code || "").toLowerCase().includes(q))
+            : items;
+    }
+
+    function updatePickState() {
+        pickCount.textContent = selected.size ? `(${selected.size} ticked)` : "";
+        pickSearch.disabled = !items.length;
+        pickAll.disabled    = !items.length;
+        pickClear.disabled  = !selected.size;
+    }
+
+    function renderPickList() {
+        const list = visibleItems();
+
+        if (!list.length) {
+            pickList.innerHTML = `<div class="sd-empty">No matches.</div>`;
+        } else {
+            pickList.innerHTML = list.map(a => {
+                const id      = String(a.id);
+                const checked = selected.has(id);
+                const count   = a.order_count || 0;
+                const cls     = [
+                    "ao-tick",
+                    checked ? "checked" : "",
+                    a.is_individual ? "ih" : "",
+                    count ? "" : "zero"
+                ].join(" ");
+
+                return `
+                    <label class="${cls}">
+                        <input type="checkbox" value="${esc(id)}" ${checked ? "checked" : ""}>
+                        <i class="bi ${a.is_individual ? 'bi-house-door-fill' : 'bi-building'}"></i>
+                        <span class="ao-tick-text">
+                            <span class="ao-tick-name" title="${esc(a.apartment_name)}">${esc(a.apartment_name)}</span>
+                            <span class="ao-tick-meta">${count} order${count === 1 ? '' : 's'}</span>
+                        </span>
+                    </label>
+                `;
+            }).join("");
+        }
+
+        updatePickState();
+    }
+
+    function pickMessage(text) {
+        items = [];
+        pickList.innerHTML = `<div class="sd-empty">${esc(text)}</div>`;
+        pickNote.style.display = "none";
+        updatePickState();
+    }
+
+    function filterParams() {
+        const params = {
+            menu_code: menuCodeInput.value,
+            branch_id: branchIdInput.value,
+            date:      dateFilter.value
+        };
+        if (dateFilter.value === "custom") {
+            if (dateFrom.value) params.from = dateFrom.value;
+            if (dateTo.value)   params.to   = dateTo.value;
+        }
+        return params;
+    }
+
+    /* keepTicks = true when only the date changed */
+    function loadList(keepTicks) {
+        const seq = ++listSeq;
+        if (!keepTicks) {
+            selected.clear();
+            pickSearch.value = "";
+        }
+        resetResults();
+
+        if (!menuCodeInput.value || branchIdInput.value === "") {
+            pickMessage(menuCodeInput.value
+                ? "Select a branch to see its apartments."
+                : "Select a menu first.");
+            return;
+        }
+
+        pickMessage("Loading apartments…");
+
+        ajaxCall("branch_apartments", filterParams())
+            .then(res => {
+                if (seq !== listSeq) return;
+
+                if (!res || !res.success || !res.data || !Array.isArray(res.data.items)) {
+                    pickMessage((res && res.message) || "Failed to load apartments.");
+                    return;
+                }
+
+                items = res.data.items;
+
+                /* Drop ticks that are no longer listed */
+                const ids = new Set(items.map(a => String(a.id)));
+                Array.from(selected).forEach(id => { if (!ids.has(id)) selected.delete(id); });
+
+                renderPickList();
+
+                const un = res.data.unassigned_orders || 0;
+                pickNote.style.display = un ? "block" : "none";
+                pickNote.textContent = un
+                    ? `${un} order${un === 1 ? '' : 's'} in this menu ${un === 1 ? 'has' : 'have'} no valid branch. Choose "All Branches" to see ${un === 1 ? 'it' : 'them'}.`
+                    : "";
+
+                if (selected.size) loadOrders();
+            })
+            .catch(() => {
+                if (seq !== listSeq) return;
+                pickMessage("Unable to connect.");
+            });
+    }
+
+    /* Wait a moment so several quick ticks make one request */
+    function selectionChanged() {
+        resetResults();
+        updatePickState();
+        if (!selected.size) return;
+
+        resultsWrap.innerHTML = `
+            <div class="ao-card">
+                <div style="text-align:center;padding:50px 20px;">
+                    <span class="ao-spinner"></span>
+                </div>
+            </div>`;
+        loadTimer = setTimeout(loadOrders, 300);
+    }
+
+    pickList?.addEventListener("change", function (e) {
+        const box = e.target.closest('input[type="checkbox"]');
+        if (!box) return;
+
+        if (box.checked) selected.add(box.value);
+        else selected.delete(box.value);
+
+        box.closest(".ao-tick").classList.toggle("checked", box.checked);
+        selectionChanged();
+    });
+
+    pickSearch?.addEventListener("input", renderPickList);
+
+    /* Select All ticks everything currently shown (respects search) */
+    pickAll?.addEventListener("click", function () {
+        visibleItems().forEach(a => selected.add(String(a.id)));
+        renderPickList();
+        selectionChanged();
+    });
+
+    pickClear?.addEventListener("click", function () {
+        selected.clear();
+        renderPickList();
+        selectionChanged();
     });
 
     document.addEventListener("click", function (e) {
-        if (!e.target.closest("#aoMenuDdWrap")) closeMenuDd();
-        if (!e.target.closest("#aoAptDdWrap"))  closeAptDd();
+        if (!e.target.closest("#aoMenuDdWrap"))   closeMenuDd();
+        if (!e.target.closest("#aoBranchDdWrap")) closeBranchDd();
     });
 
     /* =========================================
@@ -386,22 +446,19 @@
     dateFilter?.addEventListener("change", function () {
         if (this.value === "custom") {
             customWrap.style.display = "grid";
+            if (dateFrom.value && dateTo.value) loadList(true);
         } else {
             customWrap.style.display = "none";
-            if (menuCodeInput.value && aptIdInput.value) loadOrders();
+            loadList(true);
         }
     });
 
-    dateFrom?.addEventListener("change", function () {
-        if (dateFilter.value === "custom" && dateTo.value) {
-            if (menuCodeInput.value && aptIdInput.value) loadOrders();
-        }
-    });
-
-    dateTo?.addEventListener("change", function () {
-        if (dateFilter.value === "custom" && dateFrom.value) {
-            if (menuCodeInput.value && aptIdInput.value) loadOrders();
-        }
+    [dateFrom, dateTo].forEach(input => {
+        input?.addEventListener("change", function () {
+            if (dateFilter.value === "custom" && dateFrom.value && dateTo.value) {
+                loadList(true);
+            }
+        });
     });
 
     /* =========================================
@@ -409,11 +466,12 @@
        ========================================= */
     function resetResults() {
         requestSeq++; /* ignore any request still running */
+        clearTimeout(loadTimer);
         kpisWrap.style.display = "none";
         resultsWrap.innerHTML = `
             <div class="ao-empty">
                 <i class="bi bi-funnel"></i>
-                <h3>Pick a menu and address type</h3>
+                <h3>Pick a menu, branch and apartments</h3>
                 <p>Orders will appear here grouped by product.</p>
             </div>`;
     }
@@ -422,10 +480,7 @@
        LOAD ORDERS
        ========================================= */
     function loadOrders() {
-        const aptId    = aptIdInput.value;
-        const menuCode = menuCodeInput.value;
-
-        if (!aptId || !menuCode) return;
+        if (!menuCodeInput.value || !selected.size) return;
         const seq = ++requestSeq;
 
         resultsWrap.innerHTML = `
@@ -437,16 +492,8 @@
         `;
         kpisWrap.style.display = "none";
 
-        const params = {
-            menu_code:    menuCode,
-            apartment_id: aptId,
-            date:         dateFilter.value
-        };
-
-        if (dateFilter.value === "custom") {
-            if (dateFrom.value) params.from = dateFrom.value;
-            if (dateTo.value)   params.to   = dateTo.value;
-        }
+        const params = filterParams();
+        params.apartment_ids = Array.from(selected).join(",");
 
         ajaxCall("summary", params)
             .then(res => {
@@ -482,11 +529,14 @@
         const products = Array.isArray(data.products) ? data.products : [];
         const orders   = Array.isArray(data.orders)   ? data.orders   : [];
 
-        const aptName  = data.apartment_name || "Apartment";
-        const aptCode  = data.apartment_code || "";
+        const picked   = items.filter(a => selected.has(String(a.id)));
+        const pickName = picked.length === 1
+            ? picked[0].apartment_name
+            : `${picked.length} selected`;
+        const pickAllNames = picked.map(a => a.apartment_name).join(", ");
+        const branchName = branchDdLabel.textContent;
         const menuName = data.menu_name || "";
         const menuCode = data.menu_code || "";
-        const isIH     = data.is_individual === true;
 
         if (data.kpis) {
             kpiOrders.textContent   = data.kpis.order_count   || 0;
@@ -503,7 +553,7 @@
                 <div class="ao-empty">
                     <i class="bi bi-inbox"></i>
                     <h3>No orders found</h3>
-                    <p>No ${isIH ? '<strong>Individual House</strong>' : '<strong>' + esc(aptName) + '</strong>'} orders in menu <strong>#${esc(menuCode)}</strong> for this date filter.</p>
+                    <p>No orders for <strong>${esc(pickAllNames)}</strong> in menu <strong>#${esc(menuCode)}</strong> for this date filter.</p>
                 </div>`;
             return;
         }
@@ -554,8 +604,10 @@
                             <i class="bi bi-house-door"></i> Individual House
                         </span>
                    </div>
-                   <div class="ao-order-time">${esc(o.division || '—')}</div>`
-                : `<div class="ao-order-name">Div ${esc(o.division || '—')}</div>
+                   <div class="ao-order-time">${esc(o.division || '—')}</div>
+                   <div class="ao-order-time">${esc(o.items_summary || '—')}</div>`
+                : `<div class="ao-order-name"><i class="bi bi-building"></i> ${esc(o.apartment_name || 'Apartment')}</div>
+                   <div class="ao-order-time">Div ${esc(o.division || '—')}</div>
                    <div class="ao-order-time">${esc(o.items_summary || '—')}</div>`;
 
             return `
@@ -583,15 +635,16 @@
             `;
         }).join("");
 
-        const titleIcon = isIH ? 'bi-house-door' : 'bi-box-seam';
-        const titleCode = (!isIH && aptCode) ? '· #' + esc(aptCode) : '';
+        const onlyIH    = picked.length === 1 && picked[0].is_individual;
+        const titleIcon = onlyIH ? 'bi-house-door' : 'bi-box-seam';
 
         resultsWrap.innerHTML = `
             <div class="ao-card">
                 <div class="ao-card-head">
                     <h2 class="ao-card-title">
                         <i class="bi ${titleIcon}"></i>
-                        ${esc(aptName)} ${titleCode}
+                        ${esc(pickName)}
+                        · ${esc(branchName)}
                         ${menuName ? ' · ' + esc(menuName) : ''}
                     </h2>
                     <span class="ao-badge">
@@ -599,6 +652,10 @@
                         ${orders.length} order${orders.length === 1 ? '' : 's'}
                     </span>
                 </div>
+
+                ${picked.length > 1
+                    ? `<p style="margin:-8px 0 16px;font-size:12px;color:#817a71;">${esc(pickAllNames)}</p>`
+                    : ''}
 
                 <h3 style="margin:0 0 12px;font-size:14px;font-weight:800;color:#4e4841;">
                     <i class="bi bi-grid-3x3-gap-fill" style="color:#b51f2c;"></i>
@@ -657,6 +714,17 @@
        ========================================= */
     (function init() {
         menuDdList.innerHTML = `<div class="sd-empty">Loading menus…</div>`;
+        updatePickState();
+
+        ajaxCall("branches")
+            .then(res => {
+                branchesCache = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+                renderBranchOptions(branchDdSearch.value);
+            })
+            .catch(() => {
+                branchesCache = [];
+                renderBranchOptions(branchDdSearch.value);
+            });
 
         ajaxCall("menus")
             .then(res => {

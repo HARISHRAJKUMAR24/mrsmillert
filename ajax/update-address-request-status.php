@@ -1,7 +1,8 @@
 <?php
 /* =========================================================
    UPDATE ADDRESS REQUEST — Approve / Unapprove / Reject
-   v2026-11-14c — Save all edited fields back to the request row
+   v2026-11-30  — Save all edited fields back to the request row
+                  + branch_id in address_json for individual house
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -89,6 +90,17 @@ if (!in_array($reqType, ['apartment','individual_house'], true)) jsonResponse(fa
 if ($reqType === 'apartment' && $aptName === '') jsonResponse(false, 'Apartment name is required.');
 if ($reqType === 'individual_house' && $aptName === '') jsonResponse(false, 'Full address is required.');
 
+/* Branch must exist */
+if ($branchId > 0) {
+    try {
+        $bChk = $pdo->prepare("SELECT id FROM settings_branches WHERE id = ? LIMIT 1");
+        $bChk->execute([$branchId]);
+        if (!$bChk->fetchColumn()) jsonResponse(false, 'Selected branch was not found.');
+    } catch (PDOException $e) {
+        jsonResponse(false, 'Server error.');
+    }
+}
+
 /* Password */
 if ($password !== '') {
     $passwordHash = password_hash($password, PASSWORD_DEFAULT);
@@ -124,14 +136,14 @@ try {
             $apartmentIdCreated = (int)$aptRow['id'];
             $apartmentCodeOut   = $aptRow['apartment_code'];
 
-            /* Update apartment_address if the admin changed it */
+            /* Update apartment address / branch only when the admin gave them */
             if ($aptAddress !== '') {
-                $pdo->prepare("UPDATE apartments SET apartment_address = ?, branch_id = ? WHERE id = ?")
-                    ->execute([
-                        $aptAddress,
-                        $branchId > 0 ? $branchId : null,
-                        $apartmentIdCreated
-                    ]);
+                $pdo->prepare("UPDATE apartments SET apartment_address = ? WHERE id = ?")
+                    ->execute([$aptAddress, $apartmentIdCreated]);
+            }
+            if ($branchId > 0) {
+                $pdo->prepare("UPDATE apartments SET branch_id = ? WHERE id = ?")
+                    ->execute([$branchId, $apartmentIdCreated]);
             }
 
             if ($division !== '') {
@@ -209,6 +221,7 @@ try {
             'map_link'        => $mapLink,
             'house_image'     => $houseImg,
             'delivery_charge' => $deliveryCharge,
+            'branch_id'       => $branchId > 0 ? $branchId : null,
         ];
         $finalFullAddr = $aptName;
     }

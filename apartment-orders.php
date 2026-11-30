@@ -89,23 +89,42 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
         .ao-field label .req { color: #b51f2c; }
 
         /* =============================
-           SEGMENTED TOGGLE
+           APARTMENT TICK LIST
            ============================= */
-        .ao-seg {
-            display: inline-flex;
-            background: #fdfaf4;
-            border: 1.5px solid #ece5da;
-            border-radius: 12px;
-            padding: 4px;
-            gap: 4px;
-            margin-bottom: 10px;
-            width: 100%;
+        .ao-pick {
+            margin-top: 18px;
+            padding-top: 18px;
+            border-top: 1.5px dashed #f0ebe4;
         }
-        .ao-seg button {
-            flex: 1;
-            height: 36px;
-            border: none;
+        .ao-pick-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .ao-pick-title {
+            font-size: 11px;
+            font-weight: 800;
+            color: #4e4841;
+            text-transform: uppercase;
+            letter-spacing: .05em;
+            margin-right: auto;
+        }
+        .ao-pick-title .req { color: #b51f2c; }
+        .ao-pick-head .sd-search {
+            padding: 0;
+            border: 0;
             background: transparent;
+            width: 240px;
+            max-width: 100%;
+        }
+        .ao-pick-head .sd-search > i { left: 12px; }
+        .ao-pick-btn {
+            height: 38px;
+            padding: 0 14px;
+            border: 1.5px solid #ece5da;
+            background: #fff;
             border-radius: 9px;
             font-family: "DM Sans", sans-serif;
             font-size: 12px;
@@ -114,35 +133,61 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
             cursor: pointer;
             display: inline-flex;
             align-items: center;
-            justify-content: center;
             gap: 6px;
-            transition: .18s ease;
         }
-        .ao-seg button:hover:not(.active) {
-            color: #b51f2c;
+        .ao-pick-btn:hover:not(:disabled) { color: #b51f2c; border-color: #d98a91; }
+        .ao-pick-btn:disabled { opacity: .5; cursor: not-allowed; }
+        .ao-pick-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+            gap: 8px;
+            max-height: 260px;
+            overflow-y: auto;
         }
-        .ao-seg button.active {
-            background: #fff;
-            color: #b51f2c;
-            box-shadow: 0 4px 12px rgba(48,41,35,.08);
-        }
-        .ao-seg button i { font-size: 13px; }
-
-        /* IH summary card shown when Individual House is active */
-        .ao-ih-note {
+        .ao-pick-list > .sd-empty { grid-column: 1 / -1; }
+        .ao-tick {
             display: flex;
             align-items: center;
             gap: 10px;
-            background: #eef7f0;
-            border: 1.5px solid #c9e3ce;
-            color: #2e7d32;
+            padding: 11px 12px;
+            border: 1.5px solid #ece5da;
             border-radius: 12px;
+            background: #fffdf9;
+            cursor: pointer;
+            min-width: 0;
+        }
+        .ao-tick:hover { border-color: #d98a91; }
+        .ao-tick.checked { border-color: #b51f2c; background: #fbe8e9; }
+        .ao-tick input {
+            width: 17px;
+            height: 17px;
+            accent-color: #b51f2c;
+            flex-shrink: 0;
+            cursor: pointer;
+        }
+        .ao-tick > i { color: #b0a79c; font-size: 15px; flex-shrink: 0; }
+        .ao-tick.ih > i { color: #2e7d32; }
+        .ao-tick-text { flex: 1; min-width: 0; }
+        .ao-tick-name {
+            display: block;
+            font-size: 12.5px;
+            font-weight: 800;
+            color: #302923;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ao-tick-meta { display: block; font-size: 10.5px; color: #948c82; font-weight: 600; }
+        .ao-tick.zero .ao-tick-name { color: #948c82; }
+        .ao-pick-note {
+            margin-top: 10px;
             padding: 10px 14px;
+            border-radius: 12px;
+            background: #fff4d6;
+            color: #8a6a1e;
             font-size: 12px;
             font-weight: 700;
-            margin-top: 6px;
         }
-        .ao-ih-note i { font-size: 15px; }
 
         /* Searchable dropdown */
         .sd-wrap { position: relative; }
@@ -701,7 +746,7 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
             <div class="ao-header">
                 <div>
                     <h1>Menu Apartment Orders</h1>
-                    <p>Pick a menu and an address type to see what products were ordered.</p>
+                    <p>Pick a menu and a branch, then tick apartments to see their orders.</p>
                 </div>
             </div>
 
@@ -740,48 +785,26 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
                     </div>
 
                     <div class="ao-field">
-                        <label>Address Type <span class="req">*</span></label>
+                        <label>Branch <span class="req">*</span></label>
 
-                        <!-- SEGMENTED TOGGLE -->
-                        <div class="ao-seg" id="aoAddressSeg">
-                            <button type="button" class="active" data-type="apartment">
-                                <i class="bi bi-building"></i> Apartment
+                        <div class="sd-wrap" id="aoBranchDdWrap">
+                            <button type="button" class="sd-toggle" id="aoBranchDdToggle">
+                                <i class="bi bi-shop lead"></i>
+                                <span class="placeholder" id="aoBranchDdLabel">— Select branch —</span>
+                                <i class="bi bi-chevron-down caret"></i>
                             </button>
-                            <button type="button" data-type="individual_house">
-                                <i class="bi bi-house-door"></i> Individual House
-                            </button>
-                        </div>
 
-                        <!-- Apartment dropdown (hidden when IH active) -->
-                        <div id="aoAptWrap">
-
-                            <div class="sd-wrap" id="aoAptDdWrap">
-                                <button type="button" class="sd-toggle" id="aoAptDdToggle" disabled>
-                                    <i class="bi bi-building lead"></i>
-                                    <span class="placeholder" id="aoAptDdLabel">— Select menu first —</span>
-                                    <i class="bi bi-chevron-down caret"></i>
-                                </button>
-
-                                <div class="sd-menu">
-                                    <div class="sd-search">
-                                        <i class="bi bi-search"></i>
-                                        <input type="text" id="aoAptDdSearch"
-                                               placeholder="Search apartment..." autocomplete="off">
-                                    </div>
-                                    <div class="sd-list" id="aoAptDdList"></div>
+                            <div class="sd-menu">
+                                <div class="sd-search">
+                                    <i class="bi bi-search"></i>
+                                    <input type="text" id="aoBranchDdSearch"
+                                           placeholder="Search branch..." autocomplete="off">
                                 </div>
+                                <div class="sd-list" id="aoBranchDdList"></div>
                             </div>
-
                         </div>
 
-                        <!-- IH note (shown when IH active) -->
-                        <div class="ao-ih-note" id="aoIHNote" style="display:none;">
-                            <i class="bi bi-info-circle-fill"></i>
-                            Showing all <strong>Individual House</strong> delivery orders in this menu.
-                        </div>
-
-                        <input type="hidden" id="aoApartmentId">
-                        <input type="hidden" id="aoApartmentCode">
+                        <input type="hidden" id="aoBranchId">
                     </div>
 
                     <div class="ao-field">
@@ -812,6 +835,33 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
                     </div>
                 </div>
 
+                <!-- Apartment tick list -->
+                <div class="ao-pick">
+                    <div class="ao-pick-head">
+                        <div class="ao-pick-title">
+                            Apartments <span class="req">*</span>
+                            <span id="aoPickCount"></span>
+                        </div>
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="aoPickSearch"
+                                   placeholder="Search apartment..." autocomplete="off" disabled>
+                        </div>
+                        <button type="button" class="ao-pick-btn" id="aoPickAll" disabled>
+                            <i class="bi bi-check2-all"></i> Select All
+                        </button>
+                        <button type="button" class="ao-pick-btn" id="aoPickClear" disabled>
+                            <i class="bi bi-x-circle"></i> Clear Ticks
+                        </button>
+                    </div>
+
+                    <div class="ao-pick-list" id="aoPickList">
+                        <div class="sd-empty">Select a menu and a branch first.</div>
+                    </div>
+
+                    <div class="ao-pick-note" id="aoPickNote" style="display:none;"></div>
+                </div>
+
             </div>
 
 
@@ -840,7 +890,7 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
             <div id="aoResultsWrap">
                 <div class="ao-empty">
                     <i class="bi bi-funnel"></i>
-                    <h3>Pick a menu and address type</h3>
+                    <h3>Pick a menu, branch and apartments</h3>
                     <p>Orders will appear here grouped by product.</p>
                 </div>
             </div>

@@ -4,6 +4,8 @@
    File: ./ajax/get-orders.php
    - Menu is stored inside products_json (no menu_code column
      on orders table) — extracted via JSON_EXTRACT.
+   - Branch filter (?branch=ID) covers apartment, individual
+     house and pickup orders.
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -15,12 +17,40 @@ if (!isset($_SESSION['admin_id']) || (int)$_SESSION['admin_id'] <= 0) {
     jsonResponse(false, 'Not logged in.');
 }
 
+/* Branch of an order (needs aliases: o = orders, c = customers)
+   - Pickup           : the pickup branch
+   - Apartment        : the apartment's branch
+   - Individual house : branch_id from the order / customer address_json,
+                        else the branch chosen on the address request */
+function orderBranchSql(): string
+{
+    return <<<'SQL'
+(CASE
+    WHEN o.delivery_mode = 'pickup' THEN o.pickup_branch_id
+    WHEN o.address_type = 'individual_house' THEN COALESCE(
+        NULLIF(CASE WHEN JSON_VALID(o.address_json)
+               THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+        NULLIF(CASE WHEN JSON_VALID(c.address_json)
+               THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.branch_id')) AS UNSIGNED) END, 0),
+        (SELECT r.created_branch_id FROM customer_address_requests r
+          WHERE r.created_customer_id = c.id AND r.created_branch_id > 0
+          ORDER BY r.id DESC LIMIT 1)
+    )
+    ELSE (SELECT a.branch_id FROM apartments a
+           WHERE a.id = CASE WHEN JSON_VALID(o.address_json)
+                        THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_id')) AS UNSIGNED) END
+           LIMIT 1)
+END)
+SQL;
+}
+
 $filter = trim($_GET['filter'] ?? 'all');
 $date   = trim($_GET['date']   ?? '');
 $from   = trim($_GET['from']   ?? '');
 $to     = trim($_GET['to']     ?? '');
 $q      = trim($_GET['q']      ?? '');
 $menu   = trim($_GET['menu']   ?? '');
+$branch = (int)($_GET['branch'] ?? 0);
 
 $where  = [];
 $params = [];
@@ -88,6 +118,13 @@ if ($menu !== '') {
     );
 }
 
+/* ---------- Branch filter ---------- */
+$branchSql = orderBranchSql();
+if ($branch > 0) {
+    $where[]  = $branchSql . " = CAST(? AS UNSIGNED)";
+    $params[] = $branch;
+}
+
 $whereSql = $where ? ('WHERE ' . implode(' AND ', $where)) : '';
 
 try {
@@ -134,7 +171,8 @@ try {
                 o.created_at,
                 b.full_name       AS boy_name,
                 b.delivery_code   AS boy_code,
-                o.delivery_boy_id
+                o.delivery_boy_id,
+                $branchSql        AS branch_id
             FROM orders o
             LEFT JOIN customers c     ON c.customer_id = o.customer_id
             LEFT JOIN delivery_boys b ON b.id          = o.delivery_boy_id
@@ -160,6 +198,12 @@ try {
         foreach ($mStmt->fetchAll() as $m) {
             $menuMap[$m['menu_code']] = $m['menu_name'];
         }
+    }
+
+    /* Branch names */
+    $branchMap = [];
+    foreach ($pdo->query("SELECT id, branch_name FROM settings_branches")->fetchAll() as $b) {
+        $branchMap[(int)$b['id']] = $b['branch_name'];
     }
 
     $out = [];
@@ -198,6 +242,9 @@ try {
             'menu_name'       => $mCode && isset($menuMap[$mCode]) ? $menuMap[$mCode] : '',
 
             'delivery_mode'   => $r['delivery_mode'] ?: 'delivery',
+
+            'branch_id'       => (int)($r['branch_id'] ?? 0),
+            'branch_name'     => $branchMap[(int)($r['branch_id'] ?? 0)] ?? '',
 
             'address_type'    => $r['address_type'] ?: 'apartment',
             'full_address'    => $r['full_address'],

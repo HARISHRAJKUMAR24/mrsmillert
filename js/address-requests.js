@@ -1,6 +1,7 @@
 /* =========================================================
-   MRS MILL@ — ADDRESS REQUESTS  (v2026-11-14a)
+   MRS MILL@ — ADDRESS REQUESTS  (v2026-11-30)
    Apartment Full Address + Map Link added
+   Branch for both types, house image preview
    ========================================================= */
 
 (function () {
@@ -53,6 +54,8 @@
     const houseImgEl = document.getElementById("arHouseImage");
     const mapPreview = document.getElementById("arMapPreview");
     const imgPreview = document.getElementById("arImagePreview");
+    const imgField = document.getElementById("arImageField");
+    let houseImgUrl = ""; /* full image URL, only for showing */
 
     const DEFAULT_PAGE_SIZE = 10;
     let pageSize = DEFAULT_PAGE_SIZE;
@@ -180,6 +183,8 @@
            We check both: fallback to requested_division/apartment. */
         const aptFullAddr = r.full_address || "";
 
+        const branch = allBranches.find(b => String(b.id) === String(r.created_branch_id));
+
         return `
             <div class="ar-acc-item ${isOpen ? "open" : ""} ${stateClass}" data-id="${r.id}">
                 <div class="ar-acc-head" data-toggle="${r.id}">
@@ -211,6 +216,8 @@
                             <div class="ar-acc-detail" style="grid-column:1/-1;"><div class="ar-acc-detail-label">Full Address</div><div class="ar-acc-detail-value">${esc(r.requested_apartment || "—")}</div></div>
                             <div class="ar-acc-detail"><div class="ar-acc-detail-label">Delivery Charge</div><div class="ar-acc-detail-value">₹${charge.toFixed(2)}</div></div>
                         `}
+
+                        ${branch ? `<div class="ar-acc-detail"><div class="ar-acc-detail-label">Branch</div><div class="ar-acc-detail-value">${esc(branch.branch_name)}</div></div>` : ""}
 
                         ${r.map_link ? `<div class="ar-acc-detail" style="grid-column:1/-1;"><div class="ar-acc-detail-label">Google Maps</div><div class="ar-acc-detail-value"><a href="${esc(r.map_link)}" target="_blank" rel="noopener"><i class="bi bi-geo-alt-fill"></i> Open location</a></div></div>` : ""}
                         ${mapEmbed ? `<div class="ar-mini-map" style="grid-column:1/-1;"><iframe src="${esc(mapEmbed)}" loading="lazy"></iframe></div>` : ""}
@@ -417,11 +424,13 @@
         mapPreview.style.display = "block";
     }
     function renderImagePreview() {
-        if (!imgPreview) return;
-        const url = houseImgEl.value.trim();
-        if (!url) { imgPreview.style.display = "none"; imgPreview.innerHTML = ""; return; }
-        imgPreview.innerHTML = `<img src="${esc(url)}" alt="House">`;
-        imgPreview.style.display = "block";
+        if (!imgPreview || !imgField) return;
+        if (!houseImgUrl) { imgField.style.display = "none"; imgPreview.innerHTML = ""; return; }
+        imgPreview.innerHTML = `<a href="${esc(houseImgUrl)}" target="_blank" rel="noopener"><img src="${esc(houseImgUrl)}" alt="House"></a>`;
+        imgPreview.querySelector("img").addEventListener("error", () => {
+            imgPreview.innerHTML = `<div class="ar-preview-empty">Image file not found.</div>`;
+        });
+        imgField.style.display = "";
     }
     function renderAptMapPreview() {
         if (!aptMapPreview || !aptMapLinkEl) return;
@@ -451,7 +460,8 @@
         houseAddrEl.value = r.request_type === 'individual_house' ? (r.requested_apartment || "") : "";
         mapEl.value = r.map_link || "";
         houseChargeEl.value = r.delivery_charge ? Number(r.delivery_charge).toFixed(2) : "";
-        houseImgEl.value = r.house_image_raw || r.house_image || "";
+        houseImgEl.value = r.house_image_raw || r.house_image || "";  /* saved value */
+        houseImgUrl = r.house_image || "";                            /* shown image */
 
         toggleModalType();
         renderMapPreview();
@@ -478,7 +488,6 @@
     }
     typeEl.addEventListener("change", toggleModalType);
     if (mapEl) mapEl.addEventListener("input", renderMapPreview);
-    if (houseImgEl) houseImgEl.addEventListener("input", renderImagePreview);
     if (aptMapLinkEl) aptMapLinkEl.addEventListener("input", renderAptMapPreview);
 
     if (approveClose) approveClose.addEventListener("click", closeApproveModal);
