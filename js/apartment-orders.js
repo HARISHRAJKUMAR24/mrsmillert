@@ -3,6 +3,7 @@
    File: ./js/apartment-orders.js
    - Apartment vs Individual House segmented toggle
    - IH queries summary with apartment_id = -1
+   - A slow old request can never replace the newly selected filter
    ========================================================= */
 
 (function () {
@@ -54,7 +55,7 @@
     /* STATE */
     let menusCache      = [];
     let apartmentsCache = [];
-    let loading         = false;
+    let requestSeq      = 0;
     let activeType      = "apartment"; /* 'apartment' | 'individual_house' */
 
     /* HELPERS */
@@ -300,10 +301,13 @@
         if (!apartmentsCache.length) {
             aptDdList.innerHTML = `<div class="sd-empty">Loading apartments…</div>`;
 
+            const requestedMenu = menuCodeInput.value;
+
             ajaxCall("apartments_with_orders", {
-                menu_code: menuCodeInput.value
+                menu_code: requestedMenu
             })
                 .then(res => {
+                    if (requestedMenu !== menuCodeInput.value) return; /* menu changed */
                     if (!res || !res.success || !Array.isArray(res.data)) {
                         aptDdList.innerHTML = `<div class="sd-empty">${esc((res && res.message) || 'Failed to load.')}</div>`;
                         return;
@@ -313,6 +317,7 @@
                     renderAptOptions("");
                 })
                 .catch(() => {
+                    if (requestedMenu !== menuCodeInput.value) return;
                     aptDdList.innerHTML = `<div class="sd-empty">Unable to connect.</div>`;
                 });
         } else {
@@ -403,6 +408,7 @@
        RESET
        ========================================= */
     function resetResults() {
+        requestSeq++; /* ignore any request still running */
         kpisWrap.style.display = "none";
         resultsWrap.innerHTML = `
             <div class="ao-empty">
@@ -420,9 +426,7 @@
         const menuCode = menuCodeInput.value;
 
         if (!aptId || !menuCode) return;
-        if (loading) return;
-
-        loading = true;
+        const seq = ++requestSeq;
 
         resultsWrap.innerHTML = `
             <div class="ao-card">
@@ -446,7 +450,7 @@
 
         ajaxCall("summary", params)
             .then(res => {
-                loading = false;
+                if (seq !== requestSeq) return;
 
                 if (!res || !res.success) {
                     resultsWrap.innerHTML = `
@@ -461,7 +465,7 @@
                 renderSummary(res.data);
             })
             .catch(() => {
-                loading = false;
+                if (seq !== requestSeq) return;
                 resultsWrap.innerHTML = `
                     <div class="ao-empty">
                         <i class="bi bi-wifi-off"></i>
@@ -499,7 +503,7 @@
                 <div class="ao-empty">
                     <i class="bi bi-inbox"></i>
                     <h3>No orders found</h3>
-                    <p>No ${isIH ? '<strong>Individual House</strong>' : '<strong>' + esc(aptName) + '</strong>'} orders in menu <strong>#${esc(menuCode)}</strong> during this date range.</p>
+                    <p>No ${isIH ? '<strong>Individual House</strong>' : '<strong>' + esc(aptName) + '</strong>'} orders in menu <strong>#${esc(menuCode)}</strong> for this date filter.</p>
                 </div>`;
             return;
         }
@@ -573,6 +577,7 @@
                     </td>
                     <td style="text-align:right;">
                         <div class="ao-order-amt">${money(o.total_amount)}</div>
+                        ${o.has_other_items ? '<div class="ao-order-time">incl. other menu items</div>' : ''}
                     </td>
                 </tr>
             `;

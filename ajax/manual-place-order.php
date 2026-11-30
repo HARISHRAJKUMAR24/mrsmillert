@@ -14,12 +14,11 @@
      3. null
 
    Menu code + stock (same as customer checkout):
-     - Each item gets the menu_code of the ACTIVE menu that
-       contains its variant (saved inside products_json).
+     - Only menu products can be ordered. Each item sends the
+       menu_code chosen on screen; it must be ACTIVE and contain
+       the variant (saved inside products_json).
      - Limited stock in menu_products is reduced by the qty.
      - If stock is not enough, the order is rejected.
-     - Only active menu products can be ordered. Anything
-       else is rejected.
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -146,10 +145,15 @@ try {
             if (is_array($custAddr) && !empty($custAddr['house_image'])) {
                 $houseImage = $custAddr['house_image'];
             }
+            /* House delivery charge comes from the customer's saved address */
+            if (is_array($custAddr)) {
+                $divisionCharge = max(0, (float)($custAddr['delivery_charge'] ?? $custAddr['charge'] ?? 0));
+            }
 
             $addressJson = [
                 'full_address' => $fullAddress,
                 'house_image'  => $houseImage,
+                'delivery_charge' => $divisionCharge,
             ];
         }
 
@@ -250,7 +254,7 @@ try {
         "SELECT mp.id, mp.menu_code, mp.stock_unlimited, mp.stock_count
          FROM menu_products mp
          INNER JOIN menus m ON m.menu_code = mp.menu_code
-         WHERE mp.variant_id = ? AND m.status = 1
+         WHERE mp.menu_code = ? AND mp.variant_id = ? AND m.status = 1
            AND m.start_at <= ? AND m.end_at >= ?
          ORDER BY m.start_at DESC, mp.id ASC
          FOR UPDATE"
@@ -285,41 +289,28 @@ try {
 
         /* ---------- Menu code + stock ---------- */
         $variantId = (int)($p['variant_id'] ?? 0);
-        $menuStmt->execute([$variantId, $now, $now]);
-        $menuRows = $menuStmt->fetchAll(PDO::FETCH_ASSOC);
+        $menuCode  = trim((string)($p['menu_code'] ?? ''));
+        $label     = trim(($p['name'] ?? 'Item') . ' ' . ($p['variant_name'] ?? ''));
 
-        if (!$menuRows) {
+        $menuStmt->execute([$menuCode, $variantId, $now, $now]);
+        $menuRow = $menuStmt->fetch(PDO::FETCH_ASSOC);
+        $menuStmt->closeCursor();
+
+        if (!$menuRow) {
             $pdo->rollBack();
-            $label = trim(($p['name'] ?? 'Item') . ' ' . ($p['variant_name'] ?? ''));
-            jsonResponse(false, "$label is not in an active menu.");
+            jsonResponse(false, "$label is not available in an active menu.");
         }
 
-        /* Newest active menu that still has enough stock */
-        $picked = null;
-        $left   = 0;
-        foreach ($menuRows as $mr) {
-            if ((int)$mr['stock_unlimited'] === 1 || (int)$mr['stock_count'] >= $qty) {
-                $picked = $mr;
-                break;
-            }
-            $left = max($left, (int)$mr['stock_count']);
-        }
+        $menuCode = $menuRow['menu_code'];
 
-        if ($picked === null) {
-            $pdo->rollBack();
-            $label = trim(($p['name'] ?? 'Item') . ' ' . ($p['variant_name'] ?? ''));
-            jsonResponse(false, $left > 0
-                ? "Only $left left in stock for $label."
-                : "$label is out of stock.");
-        }
-
-        $menuCode = $picked['menu_code'];
-
-        if ((int)$picked['stock_unlimited'] === 0) {
-            $stockStmt->execute([$qty, (int)$picked['id'], $qty]);
+        if ((int)$menuRow['stock_unlimited'] === 0) {
+            $stockStmt->execute([$qty, (int)$menuRow['id'], $qty]);
             if ($stockStmt->rowCount() === 0) {
                 $pdo->rollBack();
-                jsonResponse(false, 'Stock changed just now. Please try again.');
+                $left = (int)$menuRow['stock_count'];
+                jsonResponse(false, $left > 0
+                    ? "Only $left left in stock for $label."
+                    : "$label is out of stock.");
             }
         }
 

@@ -9,6 +9,11 @@
                                     that have orders in a menu
      - summary                   → products + orders for menu + apt/IH
 
+   MENU FILTER:
+   - An order belongs to a menu ONLY when an item inside
+     orders.products_json has that menu_code (not by order date).
+   - Products / qty count only the items of the selected menu.
+
    NOTE:
    - orders has NO customer_name / customer_mobile / apartment_* / division
      columns. All of these live either in `customers` or inside
@@ -32,6 +37,12 @@ $action = trim($_GET['action'] ?? '');
 const IH_APARTMENT_ID   = -1;
 const IH_APARTMENT_CODE = 'INDIVIDUAL';
 const IH_APARTMENT_NAME = 'Individual House';
+
+/* LIKE pattern that finds orders having an item of this menu */
+function menuLikePattern(string $menuCode): string
+{
+    return '%"menu_code":"' . addcslashes($menuCode, '\\%_') . '"%';
+}
 
 try {
 
@@ -70,7 +81,7 @@ try {
         if ($menuCode === '') jsonResponse(false, 'Menu required.');
 
         $mStmt = $pdo->prepare(
-            "SELECT id, start_at, end_at FROM menus WHERE menu_code = ? LIMIT 1"
+            "SELECT id, menu_code FROM menus WHERE menu_code = ? LIMIT 1"
         );
         $mStmt->execute([$menuCode]);
         $menu = $mStmt->fetch(PDO::FETCH_ASSOC);
@@ -91,7 +102,7 @@ try {
                     COUNT(DISTINCT o.id) AS order_count
                 FROM orders o
                 WHERE o.status <> 'cancelled'
-                  AND o.created_at BETWEEN ? AND ?
+                  AND o.products_json LIKE ?
                   AND (
                         o.address_type IN ('apartment', 'individual_house')
                         OR o.delivery_mode = 'delivery'
@@ -100,7 +111,7 @@ try {
                 ORDER BY apartment_name ASC";
 
         $stmt = $pdo->prepare($sql);
-        $stmt->execute([$menu['start_at'], $menu['end_at']]);
+        $stmt->execute([menuLikePattern($menu['menu_code'])]);
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         $apartments   = [];
@@ -175,7 +186,7 @@ try {
 
         /* Menu */
         $mStmt = $pdo->prepare(
-            "SELECT id, menu_code, menu_name, start_at, end_at
+            "SELECT id, menu_code, menu_name
              FROM menus WHERE menu_code = ? LIMIT 1"
         );
         $mStmt->execute([$menuCode]);
@@ -185,9 +196,9 @@ try {
         /* WHERE base */
         $where = [
             "o.status <> 'cancelled'",
-            "o.created_at BETWEEN ? AND ?"
+            "o.products_json LIKE ?"
         ];
-        $params = [$menu['start_at'], $menu['end_at']];
+        $params = [menuLikePattern($menu['menu_code'])];
 
         if ($isIndividual) {
             $where[] = "(
@@ -264,9 +275,18 @@ try {
             $items = json_decode($r['products_json'] ?? '[]', true);
             if (!is_array($items)) $items = [];
 
+            /* Keep only the items of the selected menu */
+            $menuItems = array_values(array_filter($items, function ($it) use ($menu) {
+                return is_array($it)
+                    && strcasecmp((string)($it['menu_code'] ?? ''), (string)$menu['menu_code']) === 0
+                    && (int)($it['qty'] ?? 0) > 0;
+            }));
+            if (!$menuItems) continue;
+            $hasOtherItems = count($menuItems) < count($items);
+
             $itemSummaryParts = [];
 
-            foreach ($items as $it) {
+            foreach ($menuItems as $it) {
                 $code    = $it['code'] ?? '';
                 $name    = $it['name'] ?? '';
                 $image   = $it['image'] ?? '';
@@ -274,7 +294,6 @@ try {
                 $varName = $it['variant_name'] ?? '';
                 $varQty  = $it['variant_qty'] ?? '';
                 $qty     = (int)($it['qty'] ?? 0);
-                if ($qty <= 0) continue;
 
                 $totalQty += $qty;
                 $key = $code . '_' . $varId;
@@ -317,6 +336,7 @@ try {
                 'status'          => $r['status'],
                 'payment_status'  => $r['payment_status'],
                 'total_amount'    => (float)$r['total_amount'],
+                'has_other_items' => $hasOtherItems,
                 'created_at'      => $r['created_at'],
                 'items_summary'   => implode(', ', array_slice($itemSummaryParts, 0, 2))
                                      . (count($itemSummaryParts) > 2

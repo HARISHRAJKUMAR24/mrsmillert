@@ -856,7 +856,7 @@ $isAdmin = (isset($_SESSION['admin_role']) && $_SESSION['admin_role'] === 'admin
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="<?= ADMIN_URL ?>js/main.js"></script>
-    <script src="<?= ADMIN_URL ?>js/apartment-orders.js"></script>
+    <script src="<?= ADMIN_URL ?>js/apartment-orders.js?v=<?= @filemtime(__DIR__ . '/js/apartment-orders.js') ?>"></script>
 
 </body>
 

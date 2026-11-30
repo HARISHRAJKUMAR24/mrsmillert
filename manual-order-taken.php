@@ -12,6 +12,21 @@ $settings = getSettings($pdo);
 $siteName = $settings['username'] ?? 'Mrs Mill@';
 $QRlogoUrl = !empty($settings['favicon_image']) ? ADMIN_URL . $settings['favicon_image'] : '';
 
+/* ---------------- AJAX: individual house delivery charge ---------------- */
+if (($_GET['action'] ?? '') === 'house_charge') {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $hs = $pdo->prepare("SELECT address_json FROM customers WHERE mobile_number = ? LIMIT 1");
+        $hs->execute([trim((string)($_GET['mobile'] ?? ''))]);
+        $addr = json_decode((string)$hs->fetchColumn(), true);
+        $charge = is_array($addr) ? max(0, (float)($addr['delivery_charge'] ?? $addr['charge'] ?? 0)) : 0;
+        echo json_encode(['success' => true, 'charge' => $charge]);
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Failed to load delivery charge.']);
+    }
+    exit;
+}
+
 /* ---------------- BRANCHES ---------------- */
 $branches = [];
 try {
@@ -22,6 +37,81 @@ try {
 }
 
 $branchesJson = json_encode($branches, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+
+/* ---------------- ACTIVE MENUS ---------------- */
+$menus = [];
+try {
+    $ms = $pdo->prepare(
+        "SELECT menu_code, menu_name FROM menus
+         WHERE status = 1 AND start_at <= ? AND end_at >= ?
+         ORDER BY start_at DESC, id DESC"
+    );
+    $ms->execute([date('Y-m-d H:i:s'), date('Y-m-d H:i:s')]);
+    $menus = $ms->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+}
+
+/* ---------------- AJAX: products of one active menu ---------------- */
+if (($_GET['action'] ?? '') === 'menu_products') {
+    header('Content-Type: application/json; charset=utf-8');
+
+    $code = trim((string)($_GET['menu_code'] ?? ''));
+    if (!in_array($code, array_column($menus, 'menu_code'), true)) {
+        echo json_encode(['success' => false, 'message' => 'This menu is not active now.']);
+        exit;
+    }
+
+    try {
+        $ps = $pdo->prepare(
+            "SELECT p.id AS product_id, p.product_code, p.product_name, p.product_image,
+                    v.id AS variant_id, v.quantity, v.quantity_unit, v.quantity_name, v.price,
+                    v.container_enabled, v.container_price,
+                    mp.stock_unlimited, mp.stock_count
+             FROM menu_products mp
+             INNER JOIN products p         ON p.product_code = mp.product_code
+             INNER JOIN product_variants v ON v.id = mp.variant_id AND v.product_code = p.product_code
+             WHERE mp.menu_code = ? AND p.status = 1 AND v.status = 1
+             ORDER BY p.product_name ASC, v.price ASC"
+        );
+        $ps->execute([$code]);
+
+        $list = [];
+        while ($r = $ps->fetch(PDO::FETCH_ASSOC)) {
+            $pid = (int)$r['product_id'];
+
+            if (!isset($list[$pid])) {
+                $image = trim((string)$r['product_image']);
+                if ($image !== '' && !preg_match('#^https?://#i', $image)) {
+                    $image = ADMIN_URL . ltrim($image, '/');
+                }
+                $list[$pid] = [
+                    'id'           => $pid,
+                    'product_code' => $r['product_code'],
+                    'product_name' => $r['product_name'],
+                    'image'        => $image,
+                    'variants'     => [],
+                ];
+            }
+
+            $list[$pid]['variants'][] = [
+                'id'                => (int)$r['variant_id'],
+                'quantity'          => (float)$r['quantity'],
+                'quantity_unit'     => $r['quantity_unit'],
+                'quantity_name'     => $r['quantity_name'],
+                'price'             => (float)$r['price'],
+                'container_enabled' => (int)$r['container_enabled'],
+                'container_price'   => (float)$r['container_price'],
+                /* null = unlimited */
+                'stock'             => (int)$r['stock_unlimited'] === 1 ? null : max(0, (int)$r['stock_count']),
+            ];
+        }
+
+        echo json_encode(['success' => true, 'data' => array_values($list)]);
+    } catch (PDOException $e) {
+        echo json_encode(['success' => false, 'message' => 'Failed to load products.']);
+    }
+    exit;
+}
 
 /* Tax settings to expose to JS */
 $taxStatus = (int)($settings['tax_status'] ?? 0);
@@ -614,6 +704,16 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
         }
 
         /* PRODUCT PICKER */
+        .mo-menu-field {
+            margin-bottom: 14px;
+        }
+
+        .mo-prod.sold-out,
+        .mo-var.sold-out {
+            opacity: .5;
+            cursor: not-allowed;
+        }
+
         .mo-search {
             position: relative;
             margin-bottom: 14px;
@@ -1688,12 +1788,34 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
                     <div class="mo-card">
                         <h2 class="mo-card-title">
                             <i class="bi bi-box-seam"></i>
-                            Add Menu Products
+                            Add Products
                         </h2>
+
+                        <div class="mo-field mo-menu-field">
+                            <label>Menu <span class="req">*</span></label>
+                            <div class="sd-wrap" id="moMenuDdWrap">
+                                <button type="button" class="sd-toggle <?= $menus ? 'has-value' : '' ?>" id="moMenuDdToggle" <?= $menus ? '' : 'disabled' ?>>
+                                    <i class="bi bi-list-ul lead"></i>
+                                    <span class="<?= $menus ? '' : 'placeholder' ?>" id="moMenuDdLabel">
+                                        <?= $menus
+                                            ? htmlspecialchars($menus[0]['menu_name'] . ' (#' . $menus[0]['menu_code'] . ')')
+                                            : 'No active menu' ?>
+                                    </span>
+                                    <i class="bi bi-chevron-down caret"></i>
+                                </button>
+                                <div class="sd-menu">
+                                    <div class="sd-search">
+                                        <i class="bi bi-search"></i>
+                                        <input type="text" id="moMenuDdSearch" placeholder="Search menu..." autocomplete="off">
+                                    </div>
+                                    <div class="sd-list" id="moMenuDdList"></div>
+                                </div>
+                            </div>
+                        </div>
 
                         <div class="mo-search">
                             <i class="bi bi-search"></i>
-                            <input type="text" id="moProductSearch" placeholder="Search menu product..." autocomplete="off">
+                            <input type="text" id="moProductSearch" placeholder="Search product..." autocomplete="off">
                         </div>
 
                         <div class="mo-products" id="moProducts">
@@ -1857,6 +1979,7 @@ $taxType   = $settings['tax_type'] ?? 'exclusive';
     <script>
         window.ADMIN_URL = "<?= ADMIN_URL ?>";
         window.BRANCHES = <?= $branchesJson ?>;
+        window.MENUS = <?= json_encode($menus, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?>;
         window.QR_LOGO_URL = "<?= htmlspecialchars($QRlogoUrl, ENT_QUOTES) ?>";
         window.TAX_SETTINGS = {
             status: <?= (int)$taxStatus ?>,

@@ -64,6 +64,13 @@
     const divChargeInput = document.getElementById("moDivisionCharge");
     const divHint = document.getElementById("moDivisionHint");
 
+    /* Menu dropdown */
+    const menuDdWrap = document.getElementById("moMenuDdWrap");
+    const menuDdToggle = document.getElementById("moMenuDdToggle");
+    const menuDdLabel = document.getElementById("moMenuDdLabel");
+    const menuDdSearch = document.getElementById("moMenuDdSearch");
+    const menuDdList = document.getElementById("moMenuDdList");
+
     /* Products */
     const productSearch = document.getElementById("moProductSearch");
     const productGrid = document.getElementById("moProducts");
@@ -112,6 +119,9 @@
     let apartmentsCache = [];
     let divisionsCache = [];
     let productsCache = [];
+    const menus = Array.isArray(window.MENUS) ? window.MENUS : [];
+    let currentMenu = menus.length ? String(menus[0].menu_code) : "";
+    let productSeq = 0;
     let currentProduct = null;
     let selectedVariant = null;
     let cart = [];
@@ -171,7 +181,32 @@
     /* =====================================================
        SWITCH UI VIEWS
     ===================================================== */
-    function showHouseFields(fullAddress, mapLink, houseImage) {
+    /* Individual house delivery charge (saved on the customer's address) */
+    function loadHouseCharge(address, mobile) {
+        const url = window.location.pathname + "?action=house_charge&mobile=" + encodeURIComponent(mobile);
+
+        fetch(url, { credentials: "same-origin" })
+            .then(r => r.json().catch(() => null))
+            .then(res => {
+                if (savedCustomerAddress !== address) return; /* mobile changed meanwhile */
+                if (!res || !res.success) {
+                    showPopup("error", "Delivery Charge", "Could not load the delivery charge. Re-enter the mobile number.");
+                    return;
+                }
+                address.divisionCharge = Number(res.charge || 0);
+                if (currentMode === "delivery") {
+                    divChargeInput.value = address.divisionCharge;
+                    showHouseFields(address.fullAddress, address.mapLink, address.houseImage, address.divisionCharge);
+                }
+                updateTotals();
+            })
+            .catch(() => {
+                if (savedCustomerAddress !== address) return;
+                showPopup("error", "Delivery Charge", "Could not load the delivery charge. Re-enter the mobile number.");
+            });
+    }
+
+    function showHouseFields(fullAddress, mapLink, houseImage, charge) {
         if (apartmentFields) apartmentFields.style.display = "none";
         if (houseFields) houseFields.style.display = "";
 
@@ -190,6 +225,9 @@
                 bits.push(`<a href="${esc(BASE_URL + houseImage)}" target="_blank" rel="noopener noreferrer" class="img-link">
                     <i class="bi bi-image-fill"></i> View House Photo
                 </a>`);
+            }
+            if (Number(charge) > 0) {
+                bits.push(`<span><i class="bi bi-truck"></i> Delivery ${money(charge)}</span>`);
             }
             houseMetaEl.innerHTML = bits.join("");
         }
@@ -387,8 +425,10 @@
                         addressType: "individual_house",
                         fullAddress: res.data.full_address || "",
                         mapLink: res.data.map_link || "",
-                        houseImage: res.data.house_image || ""
+                        houseImage: res.data.house_image || "",
+                        divisionCharge: 0
                     };
+                    loadHouseCharge(savedCustomerAddress, m);
 
                     mobileHint.textContent = "🏠 Individual House — address loaded.";
                     mobileHint.classList.add("success");
@@ -526,12 +566,13 @@
                 showHouseFields(
                     savedCustomerAddress.fullAddress || "",
                     savedCustomerAddress.mapLink || "",
-                    savedCustomerAddress.houseImage || ""
+                    savedCustomerAddress.houseImage || "",
+                    savedCustomerAddress.divisionCharge || 0
                 );
                 aptIdInput.value = "";
                 aptCodeInput.value = "";
                 divInput.value = "";
-                divChargeInput.value = 0;
+                divChargeInput.value = Number(savedCustomerAddress.divisionCharge || 0);
                 divisionsCache = [];
 
             } else if (savedCustomerAddress && savedCustomerAddress.addressType === "apartment") {
@@ -887,68 +928,162 @@
     document.addEventListener("click", function (e) {
         if (!e.target.closest("#moAptDdWrap")) closeAptDd();
         if (!e.target.closest("#moDivDdWrap")) closeDivDd();
+        if (!e.target.closest("#moMenuDdWrap")) closeMenuDd();
     });
 
     /* =====================================================
-       PRODUCTS
+       MENU DROPDOWN
     ===================================================== */
-    function loadProducts() {
-        productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-hourglass-split"></i>Loading products...</div>`;
+    function renderMenuOptions(query) {
+        if (!menuDdList) return;
 
-        fetch(BASE_URL + "ajax/manual-get-products.php?tab=menu", {
-            credentials: "same-origin"
-        })
+        const q = (query || "").trim().toLowerCase();
+        const list = q
+            ? menus.filter(m =>
+                (m.menu_name || "").toLowerCase().includes(q) ||
+                (m.menu_code || "").toLowerCase().includes(q))
+            : menus;
+
+        if (!list.length) {
+            menuDdList.innerHTML = `<div class="sd-empty">No menus found.</div>`;
+            return;
+        }
+
+        menuDdList.innerHTML = list.map(m => `
+            <div class="sd-option ${String(m.menu_code) === currentMenu ? 'selected' : ''}"
+                 data-code="${esc(m.menu_code)}"
+                 data-name="${esc(m.menu_name)}">
+                <i class="bi bi-list-ul"></i>
+                <div class="name">${esc(m.menu_name)}</div>
+                <div class="meta">#${esc(m.menu_code)}</div>
+            </div>
+        `).join("");
+    }
+
+    function closeMenuDd() {
+        menuDdWrap?.classList.remove("open");
+    }
+
+    menuDdToggle?.addEventListener("click", function () {
+        if (menuDdWrap.classList.contains("open")) { closeMenuDd(); return; }
+        menuDdWrap.classList.add("open");
+        closeAptDd();
+        closeDivDd();
+        menuDdSearch.value = "";
+        setTimeout(() => menuDdSearch.focus(), 60);
+        renderMenuOptions("");
+    });
+
+    menuDdSearch?.addEventListener("input", function () {
+        renderMenuOptions(this.value);
+    });
+
+    menuDdList?.addEventListener("click", function (e) {
+        const opt = e.target.closest(".sd-option");
+        if (!opt) return;
+        closeMenuDd();
+
+        const code = opt.dataset.code;
+        if (code === currentMenu) return;
+
+        /* One order = one menu */
+        if (cart.length && !confirm("Changing the menu will clear the added products. Continue?")) return;
+
+        currentMenu = code;
+        menuDdLabel.textContent = opt.dataset.name + " (#" + code + ")";
+        productSearch.value = "";
+        cart = [];
+        renderCart();
+        loadProducts();
+    });
+
+    /* =====================================================
+       PRODUCTS (selected menu only)
+    ===================================================== */
+    function emptyBox(icon, text) {
+        return `<div class="mo-prod-empty"><i class="bi ${icon}"></i>${esc(text)}</div>`;
+    }
+
+    function loadProducts() {
+        const seq = ++productSeq;
+        productsCache = [];
+
+        if (!currentMenu) {
+            productGrid.innerHTML = emptyBox("bi-journal-x", "No active menu right now.");
+            return;
+        }
+
+        productGrid.innerHTML = emptyBox("bi-hourglass-split", "Loading products...");
+
+        const url = window.location.pathname + "?action=menu_products&menu_code=" + encodeURIComponent(currentMenu);
+
+        fetch(url, { credentials: "same-origin" })
             .then(r => r.json().catch(() => null))
             .then(res => {
+                if (seq !== productSeq) return; /* another menu was chosen */
                 if (!res || !res.success || !Array.isArray(res.data)) {
-                    productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-exclamation-circle"></i>Failed to load products.</div>`;
+                    productGrid.innerHTML = emptyBox("bi-exclamation-circle", (res && res.message) || "Failed to load products.");
                     return;
                 }
                 productsCache = res.data;
-                renderProducts(productsCache);
+                filterProducts();
             })
             .catch(() => {
-                productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-wifi-off"></i>Unable to connect.</div>`;
+                if (seq !== productSeq) return;
+                productGrid.innerHTML = emptyBox("bi-wifi-off", "Unable to connect.");
             });
+    }
+
+    function isSoldOut(v) {
+        return v.stock !== null && v.stock <= 0;
+    }
+
+    function stockText(v) {
+        if (v.stock === null) return "In stock";
+        return v.stock > 0 ? v.stock + " left" : "Sold out";
     }
 
     function renderProducts(list) {
         if (!list.length) {
-            productGrid.innerHTML = `<div class="mo-prod-empty"><i class="bi bi-box"></i>No menu products found.</div>`;
+            productGrid.innerHTML = emptyBox("bi-box", "No products found.");
             return;
         }
 
         productGrid.innerHTML = list.map(p => {
-            const thumb = p.product_image
-                ? `<img src="${esc(p.product_image)}" alt="" onerror="this.parentElement.innerHTML='<i class=\\'bi bi-image\\'></i>';">`
+            const thumb = p.image
+                ? `<img src="${esc(p.image)}" alt="" onerror="this.parentElement.innerHTML='<i class=\\'bi bi-image\\'></i>';">`
                 : `<i class="bi bi-image"></i>`;
 
+            const soldOut = p.variants.every(isSoldOut);
+            const minPrice = Math.min(...p.variants.map(v => v.price));
+
             return `
-                <div class="mo-prod" data-id="${p.id}">
+                <div class="mo-prod ${soldOut ? 'sold-out' : ''}" data-id="${p.id}">
                     <div class="mo-prod-thumb">${thumb}</div>
                     <div class="mo-prod-info">
                         <p class="mo-prod-name">${esc(p.product_name)}</p>
-                        <p class="mo-prod-meta">#${esc(p.product_code)}</p>
+                        <p class="mo-prod-meta">#${esc(p.product_code)}${soldOut ? ' · Sold out' : ''}</p>
                     </div>
-                    <div class="mo-prod-price">${money(p.min_price)}</div>
+                    <div class="mo-prod-price">${money(minPrice)}</div>
                 </div>
             `;
         }).join("");
     }
 
-    productSearch?.addEventListener("input", function () {
-        const q = this.value.trim().toLowerCase();
-        const filtered = q
+    function filterProducts() {
+        const q = productSearch.value.trim().toLowerCase();
+        renderProducts(q
             ? productsCache.filter(p =>
                 (p.product_name || "").toLowerCase().includes(q) ||
                 (p.product_code || "").toLowerCase().includes(q))
-            : productsCache;
-        renderProducts(filtered);
-    });
+            : productsCache);
+    }
+
+    productSearch?.addEventListener("input", filterProducts);
 
     productGrid?.addEventListener("click", function (e) {
         const card = e.target.closest(".mo-prod");
-        if (!card) return;
+        if (!card || card.classList.contains("sold-out")) return;
         const id = Number(card.dataset.id);
         const product = productsCache.find(p => Number(p.id) === id);
         if (!product) return;
@@ -962,65 +1097,47 @@
         currentProduct = product;
         selectedVariant = null;
 
-        varThumb.innerHTML = product.product_image
-            ? `<img src="${esc(product.product_image)}" alt="">`
+        varThumb.innerHTML = product.image
+            ? `<img src="${esc(product.image)}" alt="">`
             : `<i class="bi bi-box"></i>`;
         varName.textContent = product.product_name;
         varCode.textContent = "#" + product.product_code;
+        varAdd.disabled = false;
 
-        varList.innerHTML = `<div style="padding:20px;text-align:center;color:#948c82;font-size:12px;">Loading variants...</div>`;
+        varList.innerHTML = product.variants.map(v => {
+            const qtyLabel = v.quantity_name || (v.quantity + " " + v.quantity_unit);
+
+            const containerBadge = (Number(v.container_enabled) === 1 && Number(v.container_price) > 0)
+                ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;color:#b8893c;background:#fdf7ec;border:1px dashed #e8d5a8;border-radius:5px;padding:2px 6px;margin-top:5px;">
+                       <i class="bi bi-box2-heart"></i> Container +${money(v.container_price)}
+                   </span>`
+                : "";
+
+            return `
+                <div class="mo-var ${isSoldOut(v) ? 'sold-out' : ''}" data-vid="${v.id}">
+                    <div class="mo-var-radio"></div>
+                    <div class="mo-var-info">
+                        <div class="mo-var-name">${esc(qtyLabel)}</div>
+                        <div class="mo-var-meta">${esc(v.quantity)} ${esc(v.quantity_unit)} · ${esc(stockText(v))}</div>
+                        ${containerBadge}
+                    </div>
+                    <div class="mo-var-price">${money(v.price)}</div>
+                </div>
+            `;
+        }).join("");
+
         varOverlay.classList.add("show");
+    }
 
-        fetch(BASE_URL + "ajax/manual-get-variants.php?id=" + encodeURIComponent(product.id), {
-            credentials: "same-origin"
-        })
-            .then(r => r.json().catch(() => null))
-            .then(res => {
-                if (!res || !res.success || !res.data) {
-                    varList.innerHTML = `<div style="padding:20px;text-align:center;color:#b51f2c;font-size:12px;">Failed to load variants.</div>`;
-                    return;
-                }
-
-                currentProduct = res.data;
-
-                if (!Array.isArray(res.data.variants) || !res.data.variants.length) {
-                    varList.innerHTML = `<div style="padding:20px;text-align:center;color:#948c82;font-size:12px;">No variants available.</div>`;
-                    varAdd.disabled = true;
-                    return;
-                }
-
-                varAdd.disabled = false;
-
-                varList.innerHTML = res.data.variants.map(v => {
-                    const qtyLabel = v.quantity_name || (v.quantity + " " + v.quantity_unit);
-
-                    const containerBadge = (Number(v.container_enabled) === 1 && Number(v.container_price) > 0)
-                        ? `<span style="display:inline-flex;align-items:center;gap:4px;font-size:9.5px;font-weight:700;color:#b8893c;background:#fdf7ec;border:1px dashed #e8d5a8;border-radius:5px;padding:2px 6px;margin-top:5px;">
-                               <i class="bi bi-box2-heart"></i> Container +${money(v.container_price)}
-                           </span>`
-                        : "";
-
-                    return `
-                        <div class="mo-var" data-vid="${v.id}">
-                            <div class="mo-var-radio"></div>
-                            <div class="mo-var-info">
-                                <div class="mo-var-name">${esc(qtyLabel)}</div>
-                                <div class="mo-var-meta">${esc(v.quantity)} ${esc(v.quantity_unit)}</div>
-                                ${containerBadge}
-                            </div>
-                            <div class="mo-var-price">${money(v.price)}</div>
-                        </div>
-                    `;
-                }).join("");
-            })
-            .catch(() => {
-                varList.innerHTML = `<div style="padding:20px;text-align:center;color:#b51f2c;font-size:12px;">Unable to connect.</div>`;
-            });
+    function closeVariantPicker() {
+        varOverlay.classList.remove("show");
+        currentProduct = null;
+        selectedVariant = null;
     }
 
     varList?.addEventListener("click", function (e) {
         const opt = e.target.closest(".mo-var");
-        if (!opt) return;
+        if (!opt || opt.classList.contains("sold-out")) return;
 
         varList.querySelectorAll(".mo-var").forEach(o => o.classList.remove("selected"));
         opt.classList.add("selected");
@@ -1029,18 +1146,10 @@
         selectedVariant = (currentProduct.variants || []).find(v => Number(v.id) === vid) || null;
     });
 
-    varCancel?.addEventListener("click", () => {
-        varOverlay.classList.remove("show");
-        currentProduct = null;
-        selectedVariant = null;
-    });
+    varCancel?.addEventListener("click", closeVariantPicker);
 
     varOverlay?.addEventListener("click", (e) => {
-        if (e.target === varOverlay) {
-            varOverlay.classList.remove("show");
-            currentProduct = null;
-            selectedVariant = null;
-        }
+        if (e.target === varOverlay) closeVariantPicker();
     });
 
     varAdd?.addEventListener("click", function () {
@@ -1053,10 +1162,16 @@
         const existing = cart.find(c => c.key === key);
 
         if (existing) {
+            if (existing.stock !== null && existing.qty >= existing.stock) {
+                alert("Only " + existing.stock + " left in stock.");
+                return;
+            }
             existing.qty += 1;
         } else {
             cart.push({
                 key: key,
+                menu_code: currentMenu,
+                stock: selectedVariant.stock,
                 product_id: currentProduct.id,
                 code: currentProduct.product_code,
                 name: currentProduct.product_name,
@@ -1071,9 +1186,7 @@
             });
         }
 
-        varOverlay.classList.remove("show");
-        currentProduct = null;
-        selectedVariant = null;
+        closeVariantPicker();
         renderCart();
     });
 
@@ -1142,7 +1255,13 @@
         if (!c) return;
 
         const act = btn.dataset.act;
-        if (act === "inc") c.qty += 1;
+        if (act === "inc") {
+            if (c.stock !== null && c.qty >= c.stock) {
+                alert("Only " + c.stock + " left in stock.");
+                return;
+            }
+            c.qty += 1;
+        }
         if (act === "dec") c.qty = Math.max(1, c.qty - 1);
         if (act === "rm") cart = cart.filter(x => x.key !== key);
 
@@ -1305,7 +1424,7 @@
             fd.append("apartment_id", "0");
             fd.append("apartment_code", "");
             fd.append("division", "");
-            fd.append("division_charge", "0");
+            fd.append("division_charge", charge);
             fd.append("full_address", savedCustomerAddress.fullAddress || "");
             fd.append("map_link", savedCustomerAddress.mapLink || "");
         } else {
@@ -1338,6 +1457,7 @@
         fd.append("delivery_boy_id", forcedBoyId);
 
         fd.append("products", JSON.stringify(cart.map(c => ({
+            menu_code: c.menu_code,
             product_id: c.product_id,
             code: c.code,
             name: c.name,
@@ -1363,6 +1483,7 @@
 
                 if (!res || !res.success) {
                     showPopup("error", "Failed", (res && res.message) || "Failed to place order.");
+                    loadProducts(); /* refresh stock */
                     return;
                 }
 
@@ -1406,6 +1527,8 @@
 
         cart = [];
         renderCart();
+        productSearch.value = "";
+        loadProducts(); /* refresh stock */
 
         document.querySelector('input[name="moMode"][value="delivery"]').checked = true;
         setMode("delivery");
