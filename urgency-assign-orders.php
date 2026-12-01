@@ -479,6 +479,34 @@ $boysJson  = json_encode($boys,  JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HE
             letter-spacing: .3px;
         }
 
+        /* Customer name + phone inside each row */
+        .as-cust {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 14px;
+            margin-top: 5px;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #4e4841;
+        }
+
+        .as-cust i {
+            color: #a35a0e;
+            font-size: 10px;
+            margin-right: 3px;
+        }
+
+        .as-cust em {
+            font-style: normal;
+            font-size: 10.5px;
+            color: #948c82;
+        }
+
+        .as-apt-info {
+            overflow-wrap: anywhere;
+        }
+
         .as-apt-pill {
             display: inline-flex;
             align-items: center;
@@ -1052,7 +1080,7 @@ $boysJson  = json_encode($boys,  JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HE
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="<?= ADMIN_URL ?>js/main.js"></script>
-    <script src="<?= ADMIN_URL ?>js/urgency-assign-orders.js"></script>
+    <script src="<?= ADMIN_URL ?>js/urgency-assign-orders.js?v=<?= @filemtime(__DIR__ . '/js/urgency-assign-orders.js') ?>"></script>
 
 
 </body>

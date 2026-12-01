@@ -11,6 +11,44 @@ if (!isset($_SESSION['admin_id']) || (int)$_SESSION['admin_id'] <= 0) {
 $settings = getSettings($pdo);
 $siteName = $settings['username'] ?? 'Mrs Mill@';
 
+/* ---------------- MENU FILTER ---------------- */
+$menus = [];
+try {
+    $menus = $pdo->query(
+        "SELECT menu_code, menu_name, start_at, end_at FROM menus ORDER BY id DESC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    $menus = [];
+}
+
+$selectedMenu = null;
+$requested    = trim((string)($_GET['menu'] ?? ''));
+foreach ($menus as $m) {
+    if ($m['menu_code'] === $requested) {
+        $selectedMenu = $m;
+        break;
+    }
+}
+$menuCode = $selectedMenu['menu_code'] ?? '';
+
+/* Orders that contain items of the selected menu.
+   Orders saved without a menu_code are matched by the menu's date window. */
+$menuWhere   = '';
+$statsParams = [];
+if ($selectedMenu !== null) {
+    $like = addcslashes($menuCode, '%_\\');
+    $menuWhere = " AND (products_json LIKE ?
+                    OR ((products_json NOT LIKE ? OR products_json LIKE ?)
+                        AND created_at BETWEEN ? AND ?))";
+    $statsParams = [
+        '%"menu_code":"' . $like . '"%',
+        '%"menu_code":"%',
+        '%"menu_code":""%',
+        $selectedMenu['start_at'],
+        $selectedMenu['end_at'],
+    ];
+}
+
 /* ---------------- STATS (PICKUP ONLY) ---------------- */
 $stats = [
     'total'    => 0,
@@ -24,7 +62,7 @@ $stats = [
 ];
 
 try {
-    $s = $pdo->query(
+    $st = $pdo->prepare(
         "SELECT
             COUNT(*) AS total,
             SUM(CASE WHEN payment_status = 'paid' THEN 1 ELSE 0 END) AS paid,
@@ -35,8 +73,10 @@ try {
             SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS ready,
             SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered
          FROM orders
-         WHERE delivery_mode = 'pickup'"
-    )->fetch();
+         WHERE delivery_mode = 'pickup'" . $menuWhere
+    );
+    $st->execute($statsParams);
+    $s = $st->fetch();
 
     if ($s) {
         $stats['total']     = (int)$s['total'];
@@ -49,6 +89,22 @@ try {
         $stats['delivered'] = (int)$s['delivered'];
     }
 } catch (PDOException $e) {
+}
+
+/* AJAX: stat cards for the chosen menu */
+if (($_GET['action'] ?? '') === 'stats') {
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode([
+        'success' => true,
+        'data'    => [
+            'total'     => $stats['total'],
+            'pending'   => $stats['pending'],
+            'ready'     => $stats['ready'],
+            'delivered' => $stats['delivered'],
+            'label'     => $selectedMenu !== null ? 'This menu' : 'All time',
+        ],
+    ]);
+    exit;
 }
 ?>
 <!DOCTYPE html>
@@ -302,6 +358,201 @@ try {
             color: #b0a79c;
             font-size: 14px;
             pointer-events: none;
+        }
+
+        /* Menu dropdown */
+        .sd-wrap {
+            position: relative;
+            width: 290px;
+        }
+
+        .sd-toggle {
+            width: 100%;
+            height: 42px;
+            border: 1.5px solid #ece5da;
+            background: #fffdf9;
+            border-radius: 12px;
+            padding: 0 40px 0 42px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 12px;
+            font-weight: 700;
+            color: #292521;
+            text-align: left;
+            cursor: pointer;
+            outline: none;
+            transition: .2s ease;
+            display: flex;
+            align-items: center;
+            position: relative;
+        }
+
+        .sd-toggle:hover {
+            border-color: #d98a91;
+        }
+
+        .sd-wrap.open .sd-toggle {
+            border-color: #b51f2c;
+            background: #fff;
+            box-shadow: 0 0 0 4px rgba(181, 31, 44, .08);
+        }
+
+        .sd-toggle .label {
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-toggle>i {
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            pointer-events: none;
+        }
+
+        .sd-toggle>i.lead {
+            left: 14px;
+            font-size: 15px;
+        }
+
+        .sd-toggle>i.caret {
+            right: 14px;
+            font-size: 12px;
+            transition: transform .2s;
+        }
+
+        .sd-wrap.open .sd-toggle>i.caret {
+            transform: translateY(-50%) rotate(180deg);
+        }
+
+        .sd-menu {
+            position: absolute;
+            top: calc(100% + 6px);
+            left: 0;
+            right: 0;
+            background: #fff;
+            border: 1.5px solid #ece5da;
+            border-radius: 14px;
+            box-shadow: 0 20px 40px rgba(48, 41, 35, .14);
+            z-index: 30;
+            opacity: 0;
+            visibility: hidden;
+            transform: translateY(-6px);
+            transition: .18s ease;
+            overflow: hidden;
+        }
+
+        .sd-wrap.open .sd-menu {
+            opacity: 1;
+            visibility: visible;
+            transform: translateY(0);
+        }
+
+        .sd-search {
+            position: relative;
+            padding: 10px;
+            border-bottom: 1px solid #f0ebe4;
+            background: #fdfaf4;
+        }
+
+        .sd-search input {
+            width: 100%;
+            height: 38px;
+            border: 1.5px solid #ece5da;
+            background: #fff;
+            border-radius: 9px;
+            padding: 0 12px 0 34px;
+            font-family: "DM Sans", sans-serif;
+            font-size: 12.5px;
+            color: #292521;
+            outline: none;
+        }
+
+        .sd-search input:focus {
+            border-color: #d98a91;
+        }
+
+        .sd-search>i {
+            position: absolute;
+            left: 22px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: #b0a79c;
+            font-size: 13px;
+            pointer-events: none;
+        }
+
+        .sd-list {
+            max-height: 280px;
+            overflow-y: auto;
+            padding: 6px;
+        }
+
+        .sd-option {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 9px;
+            font-size: 12.5px;
+            color: #4e4841;
+            text-decoration: none;
+            transition: .12s ease;
+        }
+
+        .sd-option:hover {
+            background: #fbe8e9;
+            color: #b51f2c;
+        }
+
+        .sd-option.selected {
+            background: #b51f2c;
+            color: #fff;
+        }
+
+        .sd-option>i {
+            color: #b0a79c;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .sd-option .name {
+            flex: 1;
+            min-width: 0;
+            font-weight: 700;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .sd-option .meta {
+            font-size: 10.5px;
+            color: #948c82;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .sd-option.selected>i,
+        .sd-option.selected .meta {
+            color: rgba(255, 255, 255, .8);
+        }
+
+        .sd-empty {
+            display: none;
+            padding: 18px;
+            text-align: center;
+            font-size: 12px;
+            color: #948c82;
+        }
+
+        .sd-option {
+            width: 100%;
+            border: none;
+            background: transparent;
+            font-family: "DM Sans", sans-serif;
+            text-align: left;
+            cursor: pointer;
         }
 
         /* Table */
@@ -732,25 +983,25 @@ try {
 
                 <div class="or-stat orange">
                     <div class="or-stat-label">Total Pickups</div>
-                    <div class="or-stat-value"><?= $stats['total'] ?></div>
-                    <div class="or-stat-sub">All time</div>
+                    <div class="or-stat-value" id="pkStatTotal"><?= $stats['total'] ?></div>
+                    <div class="or-stat-sub" id="pkStatTotalSub"><?= $selectedMenu !== null ? 'This menu' : 'All time' ?></div>
                 </div>
 
                 <div class="or-stat gold">
                     <div class="or-stat-label">Pending</div>
-                    <div class="or-stat-value"><?= $stats['pending'] ?></div>
+                    <div class="or-stat-value" id="pkStatPending"><?= $stats['pending'] ?></div>
                     <div class="or-stat-sub">Awaiting preparation</div>
                 </div>
 
                 <div class="or-stat green">
                     <div class="or-stat-label">Ready / Processing</div>
-                    <div class="or-stat-value"><?= $stats['ready'] ?></div>
+                    <div class="or-stat-value" id="pkStatReady"><?= $stats['ready'] ?></div>
                     <div class="or-stat-sub">Ready for pickup</div>
                 </div>
 
                 <div class="or-stat">
                     <div class="or-stat-label">Picked Up</div>
-                    <div class="or-stat-value"><?= $stats['delivered'] ?></div>
+                    <div class="or-stat-value" id="pkStatDelivered"><?= $stats['delivered'] ?></div>
                     <div class="or-stat-sub">Completed</div>
                 </div>
 
@@ -758,6 +1009,43 @@ try {
 
 
             <div class="or-filters">
+
+                <div class="sd-wrap" id="orMenuWrap">
+                    <button type="button" class="sd-toggle" id="orMenuToggle">
+                        <i class="bi bi-list-ul lead"></i>
+                        <span class="label" id="orMenuLabel">
+                            <?= $selectedMenu !== null
+                                ? htmlspecialchars($selectedMenu['menu_name'] . ' (#' . $menuCode . ')')
+                                : 'All Menus' ?>
+                        </span>
+                        <i class="bi bi-chevron-down caret"></i>
+                    </button>
+
+                    <div class="sd-menu">
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="orMenuSearch" placeholder="Search menu..." autocomplete="off">
+                        </div>
+                        <div class="sd-list">
+                            <button type="button" class="sd-option <?= $menuCode === '' ? 'selected' : '' ?>"
+                                data-code="" data-label="All Menus" data-search="all menus">
+                                <i class="bi bi-grid-3x3-gap-fill"></i>
+                                <span class="name">All Menus</span>
+                            </button>
+                            <?php foreach ($menus as $m): ?>
+                                <button type="button" class="sd-option <?= $menuCode === $m['menu_code'] ? 'selected' : '' ?>"
+                                    data-code="<?= htmlspecialchars($m['menu_code']) ?>"
+                                    data-label="<?= htmlspecialchars($m['menu_name'] . ' (#' . $m['menu_code'] . ')') ?>"
+                                    data-search="<?= htmlspecialchars(strtolower($m['menu_name'] . ' ' . $m['menu_code'])) ?>">
+                                    <i class="bi bi-list-ul"></i>
+                                    <span class="name"><?= htmlspecialchars($m['menu_name']) ?></span>
+                                    <span class="meta">#<?= htmlspecialchars($m['menu_code']) ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                            <div class="sd-empty" id="orMenuEmpty">No matches.</div>
+                        </div>
+                    </div>
+                </div>
 
                 <div class="or-tabs">
                     <button class="or-tab active" data-filter="all">All Pickups</button>
@@ -852,11 +1140,12 @@ try {
 
     <script>
         window.ADMIN_URL = "<?= ADMIN_URL ?>";
+        window.PICKUP_MENU = <?= json_encode($menuCode, JSON_HEX_TAG | JSON_HEX_AMP) ?>;
     </script>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="<?= ADMIN_URL ?>js/main.js"></script>
-    <script src="<?= ADMIN_URL ?>js/pickup-orders.js"></script>
+    <script src="<?= ADMIN_URL ?>js/pickup-orders.js?v=<?= @filemtime(__DIR__ . '/js/pickup-orders.js') ?>"></script>
 
 </body>
 

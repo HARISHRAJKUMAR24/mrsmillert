@@ -1,7 +1,7 @@
 /* =========================================================
    MRS MILL@ — ALLOCATE APARTMENTS (card view + popup)
    File: ./js/allocate-apartments.js
-   + Individual House pseudo-apartments
+   + Individual House pseudo-apartments (with customer name + phone)
    ========================================================= */
 
 (function () {
@@ -58,6 +58,24 @@
 
     function initial(name) {
         return (String(name || "?").trim().charAt(0) || "?").toUpperCase();
+    }
+
+    /* Individual house: customer name + phone, then the address */
+    function houseInfo(a) {
+        const customers = Array.isArray(a.customers) ? a.customers : [];
+
+        const people = customers.map(c => `
+            <p class="ac-item-name"><i class="bi bi-person-fill" style="color:#2e7d32;margin-right:5px;"></i>${esc(c.name)}</p>
+            <p style="font-size:12px;font-weight:700;color:#4e4841;margin:3px 0 5px;">
+                <i class="bi bi-telephone-fill" style="color:#2e7d32;font-size:10px;margin-right:5px;"></i>${esc(c.mobile)}
+            </p>
+        `).join("");
+
+        return `
+            ${people}
+            <p style="font-size:11px;font-weight:600;color:#817a71;margin:0;line-height:1.45;overflow-wrap:anywhere;">
+                <i class="bi bi-geo-alt-fill" style="margin-right:5px;"></i>${esc(a.apartment_name)}
+            </p>`;
     }
 
     /* =========================================================
@@ -285,7 +303,7 @@
                          data-is-ih="1">
                         <div class="ac-check"></div>
                         <div class="ac-item-info">
-                            <p class="ac-item-name">${esc(a.apartment_name)}</p>
+                            ${houseInfo(a)}
                             <p class="ac-item-code">
                                 <span style="background:#eef7f0;color:#2e7d32;padding:2px 7px;border-radius:6px;font-size:9.5px;font-weight:800;letter-spacing:.03em;">
                                     <i class="bi bi-house-door"></i> INDIVIDUAL HOUSE
@@ -347,7 +365,7 @@
                 <div class="ac-item is-existing" style="border-color:#c9e3ce;background:#f3fbf5;">
                     <div class="ac-existing-icon" style="background:#2e7d32;"><i class="bi bi-house-door"></i></div>
                     <div class="ac-item-info">
-                        <p class="ac-item-name">${esc(a.apartment_name)}</p>
+                        ${houseInfo(a)}
                         <p class="ac-item-code" style="color:#2e7d32;">Individual House</p>
                     </div>
                     <button type="button" class="ac-modal-close js-remove-alloc"
@@ -401,9 +419,8 @@
     aptSearch?.addEventListener("input", function () {
         const q = this.value.trim().toLowerCase();
         availList.querySelectorAll(".ac-item").forEach(it => {
-            const name = it.querySelector(".ac-item-name")?.textContent.toLowerCase() || "";
-            const code = it.querySelector(".ac-item-code")?.textContent.toLowerCase() || "";
-            const hay = name + " " + code;
+            /* name, code, and for houses: customer name, phone, address */
+            const hay = (it.querySelector(".ac-item-info")?.textContent || "").toLowerCase();
             it.style.display = (!q || hay.includes(q)) ? "" : "none";
         });
     });

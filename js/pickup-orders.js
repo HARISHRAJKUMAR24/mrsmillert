@@ -37,6 +37,9 @@
     let activeFilter = "all";
     let activeDate   = "all";
     let searchTerm   = "";
+    let activeMenu   = String(window.PICKUP_MENU || "");
+    let listSeq      = 0;
+    let statsSeq     = 0;
 
     const STATUS_OPTIONS = [
         { value: "pending",    label: "Pending" },
@@ -336,6 +339,9 @@
         params.set("filter", activeFilter);
         params.set("date",   activeDate);
         params.set("q",      "");
+        if (activeMenu) params.set("menu", activeMenu);
+
+        const seq = ++listSeq; /* a slow old request must not replace a newer one */
 
         if (activeDate === "custom") {
             if (dateFrom && dateFrom.value) params.set("from", dateFrom.value);
@@ -347,6 +353,7 @@
         fetch(url, { credentials: "same-origin" })
             .then(r => r.json().catch(() => null))
             .then(res => {
+                if (seq !== listSeq) return;
 
                 if (!res || !res.success || !Array.isArray(res.data)) {
                     tbody.innerHTML = `
@@ -363,6 +370,7 @@
                 applyFilterAndRender();
             })
             .catch(() => {
+                if (seq !== listSeq) return;
                 tbody.innerHTML = `
                     <tr>
                         <td colspan="7" style="text-align:center;padding:40px;color:#b51f2c;">
@@ -500,6 +508,91 @@
             }, 200);
         });
     }
+
+    /* =========================================================
+       MENU DROPDOWN
+       ========================================================= */
+    function loadStats() {
+        const params = new URLSearchParams({ action: "stats", menu: activeMenu });
+        const seq = ++statsSeq;
+
+        fetch(window.location.pathname + "?" + params.toString(), { credentials: "same-origin" })
+            .then(r => r.json().catch(() => null))
+            .then(res => {
+                if (seq !== statsSeq) return;
+                if (!res || !res.success) { showToast("Unable to update totals.", true); return; }
+                const set = (id, value) => {
+                    const el = document.getElementById(id);
+                    if (el) el.textContent = value;
+                };
+                set("pkStatTotal", res.data.total);
+                set("pkStatTotalSub", res.data.label);
+                set("pkStatPending", res.data.pending);
+                set("pkStatReady", res.data.ready);
+                set("pkStatDelivered", res.data.delivered);
+            })
+            .catch(() => {
+                if (seq !== statsSeq) return;
+                showToast("Unable to update totals.", true);
+            });
+    }
+
+    (function setupMenuDropdown() {
+        const wrap   = document.getElementById("orMenuWrap");
+        const toggle = document.getElementById("orMenuToggle");
+        const label  = document.getElementById("orMenuLabel");
+        const search = document.getElementById("orMenuSearch");
+        const empty  = document.getElementById("orMenuEmpty");
+        if (!wrap || !toggle || !search) return;
+
+        const options = wrap.querySelectorAll(".sd-option");
+
+        function filterOptions(q) {
+            let shown = 0;
+            options.forEach(o => {
+                const match = !q || (o.dataset.search || "").indexOf(q) !== -1;
+                o.style.display = match ? "" : "none";
+                if (match) shown++;
+            });
+            if (empty) empty.style.display = shown ? "none" : "block";
+        }
+
+        toggle.addEventListener("click", function () {
+            if (wrap.classList.toggle("open")) {
+                search.value = "";
+                filterOptions("");
+                setTimeout(() => search.focus(), 60);
+            }
+        });
+
+        search.addEventListener("input", function () {
+            filterOptions(this.value.trim().toLowerCase());
+        });
+
+        options.forEach(opt => {
+            opt.addEventListener("click", function () {
+                options.forEach(o => o.classList.toggle("selected", o === opt));
+                if (label) label.textContent = opt.dataset.label;
+                wrap.classList.remove("open");
+
+                activeMenu = opt.dataset.code || "";
+
+                /* Keep the choice after refresh / back */
+                const url = new URL(window.location.href);
+                if (activeMenu) url.searchParams.set("menu", activeMenu);
+                else url.searchParams.delete("menu");
+                window.history.replaceState(null, "", url);
+
+                currentPage = 1;
+                loadStats();
+                loadOrders();
+            });
+        });
+
+        document.addEventListener("click", function (e) {
+            if (!wrap.contains(e.target)) wrap.classList.remove("open");
+        });
+    })();
 
     /* INIT */
     loadOrders();

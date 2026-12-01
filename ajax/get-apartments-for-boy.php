@@ -9,6 +9,7 @@
      ih_available   → Individual Houses (from customers.address_json)
                       not allocated to any boy
      ih_allocated   → Individual Houses allocated to THIS boy
+   Each Individual House also has customers → [ { name, mobile } ]
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -66,19 +67,36 @@ try {
        Code = IH_<12 hex chars from md5(address)>
        ========================================================= */
 
-    /* All distinct IH addresses from customers */
+    /* All IH addresses from customers, with the customer's name and phone */
     $ihStmt = $pdo->query(
-        "SELECT DISTINCT
-                TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.full_address'))) AS full_address
+        "SELECT TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.full_address'))) AS full_address,
+                c.full_name,
+                c.mobile_number
          FROM customers c
          WHERE c.address_type = 'individual_house'
            AND c.status = 1
            AND JSON_VALID(c.address_json)
            AND JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.full_address')) IS NOT NULL
            AND TRIM(JSON_UNQUOTE(JSON_EXTRACT(c.address_json, '$.full_address'))) <> ''
-         ORDER BY full_address ASC"
+         ORDER BY full_address ASC, c.full_name ASC"
     );
-    $ihAddresses = $ihStmt->fetchAll(PDO::FETCH_COLUMN);
+
+    /* One entry per distinct address; customers sharing it are listed together */
+    $ihHouses = [];
+    while ($row = $ihStmt->fetch(PDO::FETCH_ASSOC)) {
+        $addr = trim((string)$row['full_address']);
+        if ($addr === '') continue;
+
+        $code = 'IH_' . substr(md5($addr), 0, 12);
+
+        if (!isset($ihHouses[$code])) {
+            $ihHouses[$code] = ['address' => $addr, 'customers' => []];
+        }
+        $ihHouses[$code]['customers'][] = [
+            'name'   => $row['full_name']     ?: '—',
+            'mobile' => $row['mobile_number'] ?: '—',
+        ];
+    }
 
     /* Codes allocated to THIS boy */
     $ihAllocStmt = $pdo->prepare(
@@ -107,17 +125,13 @@ try {
     $ihAvailable = [];
     $ihAllocated = [];
 
-    foreach ($ihAddresses as $addr) {
-        $addr = trim((string)$addr);
-        if ($addr === '') continue;
-
-        $code = 'IH_' . substr(md5($addr), 0, 12);
-
+    foreach ($ihHouses as $code => $house) {
         $entry = [
             'apartment_code'    => $code,
-            'apartment_name'    => $addr,
-            'apartment_address' => $addr,
+            'apartment_name'    => $house['address'],
+            'apartment_address' => $house['address'],
             'is_individual'     => true,
+            'customers'         => $house['customers'],
         ];
 
         /* Allocated to THIS boy */

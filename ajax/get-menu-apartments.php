@@ -4,8 +4,9 @@
    File: ./ajax/get-menu-apartments.php
 
    Returns per-division groups:
-     apartment orders → { apartment_code, division_label, apartment_name, pending_count }
-     individual houses → { apartment_code = "IH_<hash>", division_label = "", apartment_name = address, pending_count }
+     apartment orders → { apartment_code, division_label, apartment_name, pending_count, customers }
+     individual houses → { apartment_code = "IH_<hash>", division_label = "", apartment_name = address, pending_count, customers }
+     customers → [ { name, mobile, order_count } ]
    ========================================================= */
 
 require_once __DIR__ . '/../config/config.php';
@@ -36,11 +37,15 @@ try {
        Group orders into rows:
          - Apartment → one row per (apartment_code, division_label)
          - Individual House → one row per unique full_address
-       Each row carries a synthetic "row_key" that the JS will use for selection.
+       Each row carries a synthetic "row_key" that the JS will use for selection,
+       and the customers (name + phone) who have orders in that row.
     */
     $sql = "
         SELECT
             o.address_type,
+            o.customer_id,
+            c.full_name     AS customer_name,
+            c.mobile_number AS customer_mobile,
             CASE WHEN JSON_VALID(o.address_json)
                  THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.apartment_code'))
                  ELSE NULL END AS apartment_code,
@@ -52,24 +57,22 @@ try {
                  ELSE NULL END AS division_label,
             CASE WHEN JSON_VALID(o.address_json)
                  THEN JSON_UNQUOTE(JSON_EXTRACT(o.address_json, '$.full_address'))
-                 ELSE NULL END AS full_address,
-            COUNT(*) AS pending_count
+                 ELSE NULL END AS full_address
         FROM orders o
+        LEFT JOIN customers c ON c.customer_id = o.customer_id
         WHERE o.delivery_boy_id = ?
           AND o.status <> 'cancelled'
           AND o.status <> 'delivered'
           AND o.delivery_mode = 'delivery'
           AND o.created_at BETWEEN ? AND ?
-        GROUP BY
-            o.address_type, apartment_code, apartment_name, division_label, full_address
-        ORDER BY apartment_name ASC, division_label ASC
+        ORDER BY o.id ASC
     ";
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute([$fromBoyId, $menu['start_at'], $menu['end_at']]);
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    $out = [];
+    $groups = [];
 
     foreach ($rows as $r) {
         $type = $r['address_type'] ?: 'apartment';
@@ -78,37 +81,68 @@ try {
             $addr = trim((string)($r['full_address'] ?? ''));
             if ($addr === '') continue;
 
-            $code = 'IH_' . substr(md5($addr), 0, 12);
-
-            $out[] = [
-                'row_key'         => $code . '|',                 // no division
-                'address_type'    => 'individual_house',
-                'apartment_code'  => $code,
-                'apartment_name'  => $addr,
-                'division_label'  => '',
-                'pending_count'   => (int)$r['pending_count'],
-                'is_individual'   => true,
-            ];
+            $code  = 'IH_' . substr(md5($addr), 0, 12);
+            $div   = '';
+            $name  = $addr;
+            $isIH  = true;
         } else {
-            $aptCode = trim((string)($r['apartment_code'] ?? ''));
-            if ($aptCode === '') continue;
+            $code = trim((string)($r['apartment_code'] ?? ''));
+            if ($code === '') continue;
 
-            $div = trim((string)($r['division_label'] ?? ''));
+            $div  = trim((string)($r['division_label'] ?? ''));
+            $name = $r['apartment_name'] ?: $code;
+            $isIH = false;
+        }
 
-            $out[] = [
-                'row_key'         => $aptCode . '|' . $div,
-                'address_type'    => 'apartment',
-                'apartment_code'  => $aptCode,
-                'apartment_name'  => $r['apartment_name'] ?: $aptCode,
+        $rowKey = $code . '|' . $div;
+
+        if (!isset($groups[$rowKey])) {
+            $groups[$rowKey] = [
+                'row_key'         => $rowKey,
+                'address_type'    => $isIH ? 'individual_house' : 'apartment',
+                'apartment_code'  => $code,
+                'apartment_name'  => $name,
                 'division_label'  => $div,
-                'pending_count'   => (int)$r['pending_count'],
-                'is_individual'   => false,
+                'pending_count'   => 0,
+                'is_individual'   => $isIH,
+                'customers'       => [],
             ];
         }
+
+        $groups[$rowKey]['pending_count']++;
+
+        $custKey = (string)$r['customer_id'];
+        if (!isset($groups[$rowKey]['customers'][$custKey])) {
+            $groups[$rowKey]['customers'][$custKey] = [
+                'name'        => $r['customer_name']   ?: '—',
+                'mobile'      => $r['customer_mobile'] ?: '—',
+                'order_count' => 0,
+            ];
+        }
+        $groups[$rowKey]['customers'][$custKey]['order_count']++;
     }
 
-    jsonResponse(true, 'OK', $out);
+    $out = [];
+    foreach ($groups as $g) {
+        $g['customers'] = array_values($g['customers']);
+        usort($g['customers'], fn($a, $b) => strcasecmp($a['name'], $b['name']));
+        $out[] = $g;
+    }
 
+    /* Apartments first (by name, then block), individual houses after (by customer) */
+    usort($out, function ($a, $b) {
+        if ($a['is_individual'] !== $b['is_individual']) {
+            return $a['is_individual'] ? 1 : -1;
+        }
+        if ($a['is_individual']) {
+            return strcasecmp($a['customers'][0]['name'], $b['customers'][0]['name']);
+        }
+        return strnatcasecmp($a['apartment_name'], $b['apartment_name'])
+            ?: strcmp($a['apartment_code'], $b['apartment_code'])
+            ?: strnatcasecmp($a['division_label'], $b['division_label']);
+    });
+
+    jsonResponse(true, 'OK', $out);
 } catch (PDOException $e) {
     jsonResponse(false, 'Failed to load apartments: ' . $e->getMessage());
 }

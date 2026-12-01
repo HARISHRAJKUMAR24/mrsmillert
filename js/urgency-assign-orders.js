@@ -59,7 +59,7 @@
     let selectedMenuId = 0;
     let selectedMenuCode = "";
     let selectedRows = new Set();     // row_key strings
-    let rowsCache    = [];            // { row_key, apartment_code, apartment_name, division_label, pending_count, is_individual }
+    let rowsCache    = [];            // { row_key, apartment_code, apartment_name, division_label, pending_count, is_individual, customers }
     let isAssigning  = false;
 
     /* ---------- Helpers ---------- */
@@ -414,7 +414,8 @@
         const order  = [];
 
         rowsCache.forEach(r => {
-            const code = r.apartment_code || '';
+            /* All individual houses share one heading */
+            const code = r.is_individual ? '__IH__' : (r.apartment_code || '');
             if (!groups[code]) {
                 groups[code] = [];
                 order.push(code);
@@ -446,13 +447,31 @@
                 const checked = selectedRows.has(r.row_key);
                 const isIhRow = r.is_individual;
 
+                const customers = Array.isArray(r.customers) ? r.customers : [];
+
+                const customerHtml = customers.map(c => `
+                    <span class="as-cust">
+                        <span><i class="bi bi-person-fill"></i> ${esc(c.name)}</span>
+                        <span><i class="bi bi-telephone-fill"></i> ${esc(c.mobile)}</span>
+                        ${customers.length > 1
+                            ? `<em>${c.order_count} order${c.order_count === 1 ? '' : 's'}</em>`
+                            : ''}
+                    </span>`).join('');
+
                 const primaryLabel = isIhRow
-                    ? r.apartment_name
+                    ? (customers.map(c => c.name).join(', ') || r.apartment_name)
                     : (r.division_label || 'Default block');
 
-                const secondary = isIhRow
-                    ? 'Individual House'
-                    : ('#' + code + ' · ' + (r.division_label || ''));
+                /* House: phone + address.  Block: block code + each customer */
+                const details = isIhRow
+                    ? `${customers.map(c => `
+                            <span class="as-cust">
+                                <span>${customers.length > 1 ? `<i class="bi bi-person-fill"></i> ${esc(c.name)} ` : ''}<i class="bi bi-telephone-fill"></i> ${esc(c.mobile)}</span>
+                            </span>`).join('')}
+                       <p class="as-apt-meta"><i class="bi bi-geo-alt-fill"></i> ${esc(r.apartment_name)}</p>
+                       <p class="as-apt-meta" style="color:#2e7d32;">Individual House</p>`
+                    : `<p class="as-apt-meta">${esc('#' + r.apartment_code + ' · ' + (r.division_label || ''))}</p>
+                       ${customerHtml}`;
 
                 const icon = isIhRow ? 'bi-house-door' : 'bi-grid-3x3-gap';
 
@@ -466,7 +485,7 @@
                                 <i class="bi ${icon}" style="font-size:11px;${isIhRow ? 'color:#2e7d32;' : 'color:#b0a79c;'}margin-right:4px;"></i>
                                 ${esc(primaryLabel)}
                             </p>
-                            <p class="as-apt-meta">${esc(secondary)}</p>
+                            ${details}
                         </div>
                         <span class="as-apt-pill" style="${isIhRow ? 'background:#eef7f0;color:#2e7d32;' : ''}">
                             <i class="bi bi-hourglass-split"></i>
