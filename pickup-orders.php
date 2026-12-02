@@ -31,6 +31,26 @@ foreach ($menus as $m) {
 }
 $menuCode = $selectedMenu['menu_code'] ?? '';
 
+/* ---------------- BRANCH FILTER ---------------- */
+$branches = [];
+try {
+    $branches = $pdo->query(
+        "SELECT id, branch_name FROM settings_branches ORDER BY branch_name ASC"
+    )->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    $branches = [];
+}
+
+$selectedBranch  = null;
+$requestedBranch = (int)($_GET['branch'] ?? 0);
+foreach ($branches as $br) {
+    if ((int)$br['id'] === $requestedBranch) {
+        $selectedBranch = $br;
+        break;
+    }
+}
+$branchId = (int)($selectedBranch['id'] ?? 0);
+
 /* Orders that contain items of the selected menu.
    Orders saved without a menu_code are matched by the menu's date window. */
 $menuWhere   = '';
@@ -48,6 +68,17 @@ if ($selectedMenu !== null) {
         $selectedMenu['end_at'],
     ];
 }
+
+/* Pickup orders of the selected branch */
+if ($branchId > 0) {
+    $menuWhere    .= " AND pickup_branch_id = ?";
+    $statsParams[] = $branchId;
+}
+
+if ($selectedMenu !== null && $branchId > 0) $statsLabel = 'This menu & branch';
+elseif ($selectedMenu !== null)              $statsLabel = 'This menu';
+elseif ($branchId > 0)                       $statsLabel = 'This branch';
+else                                         $statsLabel = 'All time';
 
 /* ---------------- STATS (PICKUP ONLY) ---------------- */
 $stats = [
@@ -91,7 +122,7 @@ try {
 } catch (PDOException $e) {
 }
 
-/* AJAX: stat cards for the chosen menu */
+/* AJAX: stat cards for the chosen menu / branch */
 if (($_GET['action'] ?? '') === 'stats') {
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode([
@@ -101,7 +132,7 @@ if (($_GET['action'] ?? '') === 'stats') {
             'pending'   => $stats['pending'],
             'ready'     => $stats['ready'],
             'delivered' => $stats['delivered'],
-            'label'     => $selectedMenu !== null ? 'This menu' : 'All time',
+            'label'     => $statsLabel,
         ],
     ]);
     exit;
@@ -555,6 +586,30 @@ if (($_GET['action'] ?? '') === 'stats') {
             cursor: pointer;
         }
 
+        .or-clear-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            height: 40px;
+            padding: 0 16px;
+            border-radius: 11px;
+            border: 1.5px dashed #b51f2c;
+            background: #fff;
+            color: #b51f2c;
+            font-family: "DM Sans", sans-serif;
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+            transition: .18s ease;
+        }
+
+        .or-clear-btn:hover {
+            background: #b51f2c;
+            color: #fff;
+            border-style: solid;
+        }
+
         /* Table */
         .or-card {
             background: #fff;
@@ -984,7 +1039,7 @@ if (($_GET['action'] ?? '') === 'stats') {
                 <div class="or-stat orange">
                     <div class="or-stat-label">Total Pickups</div>
                     <div class="or-stat-value" id="pkStatTotal"><?= $stats['total'] ?></div>
-                    <div class="or-stat-sub" id="pkStatTotalSub"><?= $selectedMenu !== null ? 'This menu' : 'All time' ?></div>
+                    <div class="or-stat-sub" id="pkStatTotalSub"><?= $statsLabel ?></div>
                 </div>
 
                 <div class="or-stat gold">
@@ -1047,6 +1102,42 @@ if (($_GET['action'] ?? '') === 'stats') {
                     </div>
                 </div>
 
+                <div class="sd-wrap" id="orBranchWrap">
+                    <button type="button" class="sd-toggle" id="orBranchToggle">
+                        <i class="bi bi-shop lead"></i>
+                        <span class="label" id="orBranchLabel">
+                            <?= $selectedBranch !== null
+                                ? htmlspecialchars($selectedBranch['branch_name'])
+                                : 'All Branches' ?>
+                        </span>
+                        <i class="bi bi-chevron-down caret"></i>
+                    </button>
+
+                    <div class="sd-menu">
+                        <div class="sd-search">
+                            <i class="bi bi-search"></i>
+                            <input type="text" id="orBranchSearch" placeholder="Search branch..." autocomplete="off">
+                        </div>
+                        <div class="sd-list">
+                            <button type="button" class="sd-option <?= $branchId === 0 ? 'selected' : '' ?>"
+                                data-code="" data-label="All Branches" data-search="all branches">
+                                <i class="bi bi-grid-3x3-gap-fill"></i>
+                                <span class="name">All Branches</span>
+                            </button>
+                            <?php foreach ($branches as $br): ?>
+                                <button type="button" class="sd-option <?= $branchId === (int)$br['id'] ? 'selected' : '' ?>"
+                                    data-code="<?= (int)$br['id'] ?>"
+                                    data-label="<?= htmlspecialchars($br['branch_name']) ?>"
+                                    data-search="<?= htmlspecialchars(strtolower($br['branch_name'])) ?>">
+                                    <i class="bi bi-shop"></i>
+                                    <span class="name"><?= htmlspecialchars($br['branch_name']) ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                            <div class="sd-empty" id="orBranchEmpty">No matches.</div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="or-tabs">
                     <button class="or-tab active" data-filter="all">All Pickups</button>
                     <button class="or-tab" data-filter="pending">Pending</button>
@@ -1079,6 +1170,10 @@ if (($_GET['action'] ?? '') === 'stats') {
                     <i class="bi bi-search"></i>
                     <input type="text" id="orSearch" placeholder="Search order code, name, mobile...">
                 </div>
+
+                <button type="button" class="or-clear-btn" id="orClearFilters">
+                    <i class="bi bi-x-circle"></i> Clear Filters
+                </button>
 
             </div>
 
@@ -1141,6 +1236,7 @@ if (($_GET['action'] ?? '') === 'stats') {
     <script>
         window.ADMIN_URL = "<?= ADMIN_URL ?>";
         window.PICKUP_MENU = <?= json_encode($menuCode, JSON_HEX_TAG | JSON_HEX_AMP) ?>;
+        window.PICKUP_BRANCH = "<?= $branchId > 0 ? $branchId : '' ?>";
     </script>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>

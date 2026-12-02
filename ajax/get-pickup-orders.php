@@ -24,6 +24,7 @@ $from   = trim($_GET['from']   ?? '');
 $to     = trim($_GET['to']     ?? '');
 $q      = trim($_GET['q']      ?? '');
 $menu   = trim($_GET['menu']   ?? '');
+$branch = (int)($_GET['branch'] ?? 0);
 
 /* Always restrict to pickup orders */
 $where  = ["o.delivery_mode = 'pickup'"];
@@ -108,6 +109,12 @@ if ($menu !== '') {
         $fMenu['start_at'],
         $fMenu['end_at']
     );
+}
+
+/* ---------- Branch filter ---------- */
+if ($branch > 0) {
+    $where[]  = "o.pickup_branch_id = ?";
+    $params[] = $branch;
 }
 
 $whereSql = 'WHERE ' . implode(' AND ', $where);
